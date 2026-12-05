@@ -220,3 +220,37 @@ test('reaching the target on your turn wins', () => {
   assert.equal(s.phase, 'over');
   assert.equal(s.winner, 0);
 });
+
+test('trade offers: propose, answer, accept', () => {
+  const s = playState(3);
+  give(s, 0, { brick: 2 });
+  give(s, 1, { ore: 1 });
+  assert.throws(() => G.proposeTrade(s, 0, { brick: 3 }, { ore: 1 }), G.RuleError);
+  G.proposeTrade(s, 0, { brick: 2 }, { ore: 1 });
+  assert.equal(s.offer.responses[1], 'pending');
+  assert.throws(() => G.respondTrade(s, 2, true), G.RuleError); // player 2 has no ore
+  G.respondTrade(s, 2, false);
+  assert.throws(() => G.acceptTrade(s, 0, 2), G.RuleError);
+  G.respondTrade(s, 1, true);
+  G.acceptTrade(s, 0, 1);
+  assert.equal(s.players[0].resources.ore, 1);
+  assert.equal(s.players[1].resources.brick, 2);
+  assert.equal(s.offer, null);
+});
+
+test('redacted state hides other players’ cards and the deck', () => {
+  const s = playState(3);
+  give(s, 1, { wool: 3, ore: 1 });
+  s.players[1].dev.push({ type: 'victory', turn: 0 });
+  s.players[0].dev.push({ type: 'knight', turn: 0 });
+  s.players[1].clientId = 'secret';
+  const view = G.redactFor(s, 0);
+  assert.equal(view.players[0].dev[0].type, 'knight');
+  assert.equal(view.players[1].dev[0].type, 'hidden');
+  assert.equal(G.handTotal(view.players[1].resources), 0);
+  assert.equal(G.cardCount(view.players[1]), 4);
+  assert.equal(view.players[1].clientId, undefined);
+  assert.ok(view.deck.every((c) => c === 'hidden'));
+  assert.equal(view.deck.length, s.deck.length);
+  assert.equal(s.players[1].resources.wool, 3, 'original state untouched');
+});

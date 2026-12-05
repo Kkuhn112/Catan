@@ -9,6 +9,7 @@ import * as G from './game.js';
 import * as AI from './ai.js';
 import { renderBoard } from './render.js';
 import { icon } from './icons.js';
+import { HostRoom, ClientLink, newRoomCode, normaliseCode, clientId as getClientId, describeError, brokerParam } from './net.js';
 
 const SAVE_KEY = 'hexhaven.save.v1';
 const PREFS_KEY = 'hexhaven.prefs.v1';
@@ -30,6 +31,13 @@ const app = {
   turnActions: 0,
   lastSeenSteal: 0,
   lastTurnSeen: 0,
+  setupMode: 'local', // local | online
+  net: null, // online session, see "Online play" below
+  joinCode: '',
+  joinError: '',
+  lastRollId: 0,
+  lastDevCount: null,
+  lastTurnNotified: null,
 };
 
 function defaultConfig() {
@@ -97,23 +105,46 @@ function toast(text, kind = 'info') {
 // Setup screen
 
 function renderSetup() {
+  // Lobby updates arrive while people type; keep the caret where it was.
+  const el = document.activeElement;
+  const focus = el && el.tagName === 'INPUT' && root.contains(el)
+    ? { cls: el.classList[0], i: el.dataset.i, a: el.selectionStart, b: el.selectionEnd } : null;
+  renderSetupInner();
+  if (focus) {
+    const sel = `input.${focus.cls}${focus.i !== undefined ? `[data-i="${focus.i}"]` : ''}`;
+    const next = root.querySelector(sel);
+    if (next && !next.disabled) {
+      next.focus();
+      try { next.setSelectionRange(focus.a, focus.b); } catch { /* not a text input */ }
+    }
+  }
+}
+
+function renderSetupInner() {
+  if (app.net && app.net.role === 'client') { renderClientLobby(); return; }
   const c = app.config;
+  const hosting = app.net && app.net.role === 'host';
   const saved = loadSavedGame();
   const board = generateBoard(c);
-  const rows = c.players.map((p, i) => {
-    const col = PLAYER_COLORS.find((x) => x.id === p.color);
-    return `<div class="prow">
-      <button class="swatch" data-action="cycle-color" data-i="${i}" style="--pc:${col.hex}" title="Change color (${col.label})" aria-label="Change color"></button>
-      <input class="pname" data-i="${i}" value="${esc(p.name)}" maxlength="16" aria-label="Player ${i + 1} name" spellcheck="false">
-      <div class="seg small" role="group" aria-label="Player type">
-        <button class="${!p.ai ? 'on' : ''}" data-action="set-ai" data-i="${i}" data-v="0">${icon('user', { size: 15 })}Human</button>
-        <button class="${p.ai ? 'on' : ''}" data-action="set-ai" data-i="${i}" data-v="1">${icon('cpu', { size: 15 })}Computer</button>
-      </div>
-      <button class="icon-btn ghost" data-action="remove-player" data-i="${i}" ${c.players.length <= 2 ? 'disabled' : ''} title="Remove player" aria-label="Remove player">${icon('close', { size: 16 })}</button>
-    </div>`;
-  }).join('');
-
   const shuffled = c.shape === 'random' || c.layout === 'random';
+  const online = app.setupMode === 'online';
+
+  let body;
+  if (online && !hosting) {
+    body = renderOnlineEntry();
+  } else {
+    body = `${hosting ? renderRoomPanel() : ''}
+      ${playersField(hosting)}
+      ${mapFields(c, shuffled)}
+      <div class="setup-actions">
+        ${hosting
+          ? `<button class="btn primary lg" data-action="start" ${c.players.length >= 2 ? '' : 'disabled'}>Start game</button>
+             <button class="btn lg" data-action="close-room">Close room</button>`
+          : `<button class="btn primary lg" data-action="start">Start game</button>
+             ${saved ? `<button class="btn lg" data-action="resume">Resume saved game <span class="muted">· turn ${saved.turn}${saved.hostCode ? ' · online' : ''}</span></button>` : ''}`}
+      </div>`;
+  }
+
   root.innerHTML = `
   <div class="setup">
     <header class="setup-head">
@@ -122,53 +153,19 @@ function renderSetup() {
     </header>
     <div class="setup-body">
       <section class="panel setup-panel">
-        <h1>Start a game</h1>
-        <p class="lede">Settle the island, trade for what you lack, and be the first to ${c.target} victory points.</p>
-
-        <div class="field">
-          <div class="field-label">Players <span class="muted">${c.players.length} of 4</span></div>
-          <div class="prows">${rows}</div>
-          <button class="btn subtle add-player" data-action="add-player" ${c.players.length >= 4 ? 'disabled' : ''}>${icon('plus', { size: 16 })}Add player</button>
-          <p class="hint">Several humans can share one screen. Each hand stays hidden until its owner takes the device.</p>
+        <div class="setup-title">
+          <h1>${hosting ? 'Your room' : 'Start a game'}</h1>
+          ${hosting ? '' : `<div class="seg" role="tablist">
+            <button class="${online ? '' : 'on'}" data-action="setup-mode" data-v="local">${icon('user', { size: 15 })}This device</button>
+            <button class="${online ? 'on' : ''}" data-action="setup-mode" data-v="online">${icon('globe', { size: 15 })}Online</button>
+          </div>`}
         </div>
-
-        <div class="field two">
-          <div>
-            <div class="field-label">Island shape</div>
-            <div class="seg">
-              <button class="${c.shape === 'classic' ? 'on' : ''}" data-action="set-shape" data-v="classic">Classic</button>
-              <button class="${c.shape === 'random' ? 'on' : ''}" data-action="set-shape" data-v="random">Random</button>
-            </div>
-          </div>
-          <div>
-            <div class="field-label">Tiles &amp; numbers</div>
-            <div class="seg">
-              <button class="${c.layout === 'standard' && c.shape === 'classic' ? 'on' : ''}" data-action="set-layout" data-v="standard" ${c.shape === 'random' ? 'disabled title="Random islands always shuffle their tiles"' : ''}>Standard</button>
-              <button class="${shuffled ? 'on' : ''}" data-action="set-layout" data-v="random">Shuffled</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="field two">
-          <div>
-            <div class="field-label">Map seed</div>
-            <div class="seed-row">
-              <input class="seed" value="${shuffled ? esc(c.seed) : '—'}" ${shuffled ? '' : 'disabled'} maxlength="12" spellcheck="false" aria-label="Map seed">
-              <button class="icon-btn" data-action="reroll" ${shuffled ? '' : 'disabled'} title="New random map" aria-label="New random map">${icon('refresh', { size: 17 })}</button>
-            </div>
-          </div>
-          <div>
-            <div class="field-label">Points to win</div>
-            <div class="seg">
-              ${[8, 10, 12].map((n) => `<button class="${c.target === n ? 'on' : ''}" data-action="set-target" data-v="${n}">${n}</button>`).join('')}
-            </div>
-          </div>
-        </div>
-
-        <div class="setup-actions">
-          <button class="btn primary lg" data-action="start">Start game</button>
-          ${saved ? `<button class="btn lg" data-action="resume">Resume saved game <span class="muted">· turn ${saved.turn}</span></button>` : ''}
-        </div>
+        <p class="lede">${hosting
+          ? 'Share the code with friends. Their names appear below as they join.'
+          : online
+            ? 'Play with friends on their own computers or phones. One player hosts; everyone else joins with a code.'
+            : `Settle the island, trade for what you lack, and be the first to ${c.target} victory points.`}</p>
+        ${body}
       </section>
       <section class="setup-preview">
         <div class="preview-board">${renderBoard(board)}</div>
@@ -177,6 +174,165 @@ function renderSetup() {
           <span class="muted">19 tiles · 9 harbors · 6 and 8 never touch</span>
         </div>
       </section>
+    </div>
+  </div>`;
+}
+
+function playersField(hosting) {
+  const c = app.config;
+  const rows = c.players.map((p, i) => {
+    const col = PLAYER_COLORS.find((x) => x.id === p.color);
+    let kind;
+    if (!hosting) {
+      kind = `<div class="seg small" role="group" aria-label="Player type">
+        <button class="${!p.ai ? 'on' : ''}" data-action="set-ai" data-i="${i}" data-v="0">${icon('user', { size: 15 })}Human</button>
+        <button class="${p.ai ? 'on' : ''}" data-action="set-ai" data-i="${i}" data-v="1">${icon('cpu', { size: 15 })}Computer</button>
+      </div>`;
+    } else if (p.host) {
+      kind = `<span class="pill">${icon('user', { size: 14 })}You · host</span>`;
+    } else if (p.remote) {
+      kind = `<span class="pill ${p.connected ? 'ok' : 'off'}"><i class="status-dot"></i>${p.connected ? 'Connected' : 'Left'}</span>`;
+    } else {
+      kind = `<span class="pill">${icon('cpu', { size: 14 })}Computer</span>`;
+    }
+    const nameField = p.remote
+      ? `<div class="pname static">${esc(p.name)}</div>`
+      : `<input class="pname" data-i="${i}" value="${esc(p.name)}" maxlength="16" aria-label="Player ${i + 1} name" spellcheck="false">`;
+    const removable = hosting ? !p.host : c.players.length > 2;
+    return `<div class="prow">
+      <button class="swatch" data-action="cycle-color" data-i="${i}" style="--pc:${col.hex}" title="Change color (${col.label})" aria-label="Change color"></button>
+      ${nameField}
+      ${kind}
+      <button class="icon-btn ghost" data-action="remove-player" data-i="${i}" ${removable ? '' : 'disabled'} title="${p.remote ? 'Remove from room' : 'Remove player'}" aria-label="Remove player">${icon('close', { size: 16 })}</button>
+    </div>`;
+  }).join('');
+  return `<div class="field">
+    <div class="field-label">Players <span class="muted">${c.players.length} of 4</span></div>
+    <div class="prows">${rows}</div>
+    <button class="btn subtle add-player" data-action="add-player" ${c.players.length >= 4 ? 'disabled' : ''}>${icon('plus', { size: 16 })}${hosting ? 'Add computer player' : 'Add player'}</button>
+    <p class="hint">${hosting
+      ? 'Empty seats can be filled with computer players. You can start as soon as there are two players.'
+      : 'Several humans can share one screen. Each hand stays hidden until its owner takes the device.'}</p>
+  </div>`;
+}
+
+function mapFields(c, shuffled) {
+  return `<div class="field two">
+      <div>
+        <div class="field-label">Island shape</div>
+        <div class="seg">
+          <button class="${c.shape === 'classic' ? 'on' : ''}" data-action="set-shape" data-v="classic">Classic</button>
+          <button class="${c.shape === 'random' ? 'on' : ''}" data-action="set-shape" data-v="random">Random</button>
+        </div>
+      </div>
+      <div>
+        <div class="field-label">Tiles &amp; numbers</div>
+        <div class="seg">
+          <button class="${c.layout === 'standard' && c.shape === 'classic' ? 'on' : ''}" data-action="set-layout" data-v="standard" ${c.shape === 'random' ? 'disabled title="Random islands always shuffle their tiles"' : ''}>Standard</button>
+          <button class="${shuffled ? 'on' : ''}" data-action="set-layout" data-v="random">Shuffled</button>
+        </div>
+      </div>
+    </div>
+    <div class="field two">
+      <div>
+        <div class="field-label">Map seed</div>
+        <div class="seed-row">
+          <input class="seed" value="${shuffled ? esc(c.seed) : '—'}" ${shuffled ? '' : 'disabled'} maxlength="12" spellcheck="false" aria-label="Map seed">
+          <button class="icon-btn" data-action="reroll" ${shuffled ? '' : 'disabled'} title="New random map" aria-label="New random map">${icon('refresh', { size: 17 })}</button>
+        </div>
+      </div>
+      <div>
+        <div class="field-label">Points to win</div>
+        <div class="seg">
+          ${[8, 10, 12].map((n) => `<button class="${c.target === n ? 'on' : ''}" data-action="set-target" data-v="${n}">${n}</button>`).join('')}
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderOnlineEntry() {
+  const name = esc(prefs.name || '');
+  const busy = app.net && app.net.status === 'connecting';
+  return `<div class="online-grid">
+      <div class="online-card">
+        <h3>Host a game</h3>
+        <p class="muted small">Create a room, choose the map, and invite friends with a code.</p>
+        <label class="lbl">Your name<input class="net-name" data-i="h" value="${name}" maxlength="16" placeholder="Name" spellcheck="false"></label>
+        <button class="btn primary" data-action="host" ${busy ? 'disabled' : ''}>${icon('plus', { size: 16 })}Create room</button>
+      </div>
+      <div class="online-card">
+        <h3>Join a game</h3>
+        <p class="muted small">Enter the code the host shared with you.</p>
+        <label class="lbl">Room code<input class="join-code" value="${esc(app.joinCode)}" maxlength="8" placeholder="ABCDE" spellcheck="false" autocomplete="off"></label>
+        <label class="lbl">Your name<input class="net-name" data-i="j" value="${name}" maxlength="16" placeholder="Name" spellcheck="false"></label>
+        <button class="btn primary" data-action="join" ${busy ? 'disabled' : ''}>${busy ? 'Connecting…' : 'Join room'}</button>
+      </div>
+    </div>
+    ${app.joinError ? `<p class="net-error">${esc(app.joinError)}</p>` : ''}
+    <p class="hint">Players connect directly browser-to-browser. The host’s browser runs the game, so the host should keep this tab open until the game ends.</p>`;
+}
+
+function inviteLink(code) {
+  const url = new URL(window.location.href);
+  url.search = `?join=${code}${brokerParam() ? `&broker=${brokerParam()}` : ''}`;
+  url.hash = '';
+  return url.toString();
+}
+
+function renderRoomPanel() {
+  const n = app.net;
+  const status = n.status === 'open'
+    ? `<span class="pill ok"><i class="status-dot"></i>Open for players</span>`
+    : n.status === 'error'
+      ? `<span class="pill off"><i class="status-dot"></i>${esc(n.error || 'Connection problem')}</span>`
+      : `<span class="pill"><i class="status-dot pulse"></i>Opening room…</span>`;
+  return `<div class="room">
+    <div>
+      <div class="field-label">Room code</div>
+      <div class="room-code">${esc(n.code)}</div>
+    </div>
+    <div class="room-side">
+      ${status}
+      <button class="btn" data-action="copy-link">${icon('link', { size: 16 })}Copy invite link</button>
+    </div>
+  </div>`;
+}
+
+function renderClientLobby() {
+  const n = app.net;
+  const lobby = n.lobby;
+  let left;
+  if (!lobby) {
+    left = `<h1>Joining ${esc(n.code)}</h1>
+      <p class="lede">${n.status === 'error' ? esc(n.error) : 'Connecting to the host…'}</p>
+      <div class="setup-actions"><button class="btn lg" data-action="leave">${n.status === 'error' ? 'Back' : 'Cancel'}</button></div>`;
+  } else {
+    const rows = lobby.players.map((p, i) => {
+      const col = PLAYER_COLORS.find((x) => x.id === p.color) || PLAYER_COLORS[0];
+      const tag = i === lobby.you ? '<span class="pill dark">You</span>'
+        : p.host ? '<span class="pill">Host</span>'
+          : p.ai ? `<span class="pill">${icon('cpu', { size: 14 })}Computer</span>`
+            : `<span class="pill ${p.connected ? 'ok' : 'off'}"><i class="status-dot"></i>${p.connected ? 'Connected' : 'Left'}</span>`;
+      return `<div class="prow lobby-row"><span class="swatch" style="--pc:${col.hex}"></span><div class="pname static">${esc(p.name)}</div>${tag}</div>`;
+    }).join('');
+    const shuffled = lobby.shape === 'random' || lobby.layout === 'random';
+    left = `<div class="setup-title"><h1>Room ${esc(n.code)}</h1><span class="pill ok"><i class="status-dot"></i>Connected</span></div>
+      <p class="lede">Waiting for ${esc(lobby.players[0].name)} to start the game.</p>
+      <div class="field"><div class="field-label">Players <span class="muted">${lobby.players.length} of 4</span></div><div class="prows">${rows}</div></div>
+      <div class="field"><div class="field-label">Map</div>
+        <p class="muted">${lobby.shape === 'classic' ? 'Classic' : 'Random'} island · ${shuffled ? `seed <code>${esc(lobby.seed)}</code>` : 'standard layout'} · ${lobby.target} points to win</p></div>
+      <div class="setup-actions"><button class="btn lg" data-action="leave">Leave room</button></div>`;
+  }
+  const board = lobby ? generateBoard(lobby) : null;
+  root.innerHTML = `
+  <div class="setup">
+    <header class="setup-head">
+      <div class="brand">${logo()}<span>${GAME_TITLE}</span></div>
+      <button class="btn ghost-light" data-action="rules">${icon('book', { size: 17 })}How to play</button>
+    </header>
+    <div class="setup-body">
+      <section class="panel setup-panel">${left}</section>
+      <section class="setup-preview">${board ? `<div class="preview-board">${renderBoard(board)}</div>` : ''}</section>
     </div>
   </div>`;
 }
@@ -206,9 +362,15 @@ function handleSetupClick(t) {
     case 'set-ai':
       c.players[i].ai = t.dataset.v === '1';
       break;
-    case 'remove-player':
-      if (c.players.length > 2) c.players.splice(i, 1);
+    case 'remove-player': {
+      const pl = c.players[i];
+      if (app.net && app.net.role === 'host') {
+        if (pl.host) break;
+        if (pl.remote) kickClient(pl.clientId, 'The host removed you from the room.');
+        c.players.splice(i, 1);
+      } else if (c.players.length > 2) c.players.splice(i, 1);
       break;
+    }
     case 'add-player': {
       if (c.players.length >= 4) break;
       const used = new Set(c.players.map((p) => p.color));
@@ -240,17 +402,47 @@ function handleSetupClick(t) {
     case 'rules':
       openModal({ type: 'rules' });
       return;
+    case 'setup-mode':
+      app.setupMode = t.dataset.v;
+      app.joinError = '';
+      break;
+    case 'host':
+      hostRoom();
+      return;
+    case 'join':
+      joinRoom(app.joinCode);
+      return;
+    case 'copy-link':
+      copyInvite();
+      return;
+    case 'close-room':
+      closeRoom();
+      return;
+    case 'leave':
+      leaveRoom();
+      return;
     default:
       return;
   }
+  if (app.net && app.net.role === 'host') broadcastLobby();
   renderSetup();
 }
 
 function startGame() {
   const c = app.config;
-  const players = c.players.map((p, i) => ({ ...p, name: p.name.trim() || `Player ${i + 1}` }));
-  app.state = G.createGame({ ...c, players });
-  resumeGame(app.state);
+  const players = c.players.map((p, i) => ({ name: p.name.trim() || `Player ${i + 1}`, color: p.color, ai: !!p.ai }));
+  const state = G.createGame({ ...c, players });
+  if (app.net && app.net.role === 'host') {
+    state.hostCode = app.net.code;
+    state.presence = {};
+    app.net.sentBoard.clear();
+    c.players.forEach((p, i) => {
+      if (!p.remote) return;
+      state.players[i].clientId = p.clientId;
+      state.presence[i] = !!p.connected;
+    });
+  }
+  resumeGame(state);
 }
 
 function resumeGame(state) {
@@ -262,8 +454,15 @@ function resumeGame(state) {
   app.trade = null;
   app.lastSeenSteal = state.lastSteal ? state.lastSteal.seq : 0;
   app.resultsDismissed = false;
+  app.lastDevCount = null;
   const humans = state.players.filter((p) => !p.ai);
   app.revealed = humans.length === 1 ? humans[0].id : null;
+  if (state.hostCode && !app.net) {
+    // An online game resumed after a reload: reopen the same room.
+    openHostRoom(state.hostCode);
+    for (const k of Object.keys(state.presence || {})) state.presence[k] = false;
+  }
+  if (app.net && app.net.role === 'host') app.net.seat = 0;
   saveGame();
   update();
 }
@@ -272,25 +471,39 @@ function resumeGame(state) {
 // Game view helpers
 
 const S = () => app.state;
-const humans = () => S().players.filter((p) => !p.ai);
+const isClient = () => !!app.net && app.net.role === 'client';
+const isHost = () => !!app.net && app.net.role === 'host';
+
+/** Humans playing on this device. Online, that is only your own seat. */
+function humans() {
+  const s = S();
+  if (app.net) {
+    const p = s.players[app.net.seat];
+    return p && !p.ai ? [p] : [];
+  }
+  return s.players.filter((p) => !p.ai);
+}
+const isLocal = (pid) => humans().some((p) => p.id === pid);
 
 function viewerId() {
+  if (app.net) return app.net.seat ?? null;
   const hs = humans();
   if (!hs.length) return null;
   if (hs.length === 1) return hs[0].id;
   return app.revealed;
 }
 
-/** The human who has to act right now (or null if a computer or no one). */
+/** The human on this device who has to act right now, if any. */
 function actingHuman() {
   const s = S();
   if (s.phase === 'over') return null;
   const actors = G.pendingActors(s);
   if (s.phase === 'play' && s.step === 'discard') {
-    if (actors.some((id) => s.players[id].ai)) return null; // computers first
-    return actors.length ? actors[0] : null;
+    if (!app.net && actors.some((id) => s.players[id].ai)) return null; // computers first
+    const mine = actors.filter(isLocal);
+    return mine.length ? mine[0] : null;
   }
-  return s.players[s.current].ai ? null : s.current;
+  return isLocal(s.current) ? s.current : null;
 }
 
 function needsCover() {
@@ -300,7 +513,7 @@ function needsCover() {
 
 /** The human allowed to use the board and the dock right now. */
 function controller() {
-  if (needsCover() || app.rolling) return null;
+  if (needsCover() || app.rolling || (app.net && app.net.status === 'lost')) return null;
   const who = actingHuman();
   return who !== null && who === S().current ? who : null;
 }
@@ -393,10 +606,15 @@ function renderGame() {
     <footer class="dock">${renderDock(viewer)}</footer>
   </div>
   ${covered ? renderCover() : ''}
+  ${app.net && app.net.status === 'lost' ? renderLostCover() : ''}
   ${renderModal()}`;
 
   const logEl = root.querySelector('.log-list');
   if (logEl) logEl.scrollTop = logEl.scrollHeight;
+  if ((s.rollId || 0) !== app.lastRollId) {
+    if (app.lastRollId) root.querySelector('.dice')?.classList.add('landed');
+    app.lastRollId = s.rollId || 0;
+  }
 }
 
 function renderPlayerCard(p, viewer) {
@@ -405,14 +623,16 @@ function renderPlayerCard(p, viewer) {
   const own = p.id === viewer || s.phase === 'over';
   const pub = G.victoryPoints(s, p.id, { includeHidden: false });
   const hidden = p.dev.filter((c) => c.type === 'victory').length;
-  const cards = G.handTotal(p.resources);
+  const cards = G.cardCount(p);
   const needDiscard = s.step === 'discard' && s.discards[p.id];
+  const offline = s.presence && p.id in s.presence && !s.presence[p.id];
   return `<div class="pcard ${isCur ? 'current' : ''} ${s.winner === p.id ? 'winner' : ''}" style="--pc:${p.colorHex}">
     <div class="pcard-head">
       <span class="pcard-color"></span>
       <span class="pcard-name">${esc(p.name)}</span>
-      ${p.ai ? '<span class="tag">CPU</span>' : ''}
-      ${p.id === viewer && humans().length > 1 ? '<span class="tag dark">You</span>' : ''}
+      ${p.ai ? `<span class="tag">${p.takenOver ? 'CPU · away' : 'CPU'}</span>` : ''}
+      ${!p.ai && offline ? '<span class="tag warn">Offline</span>' : ''}
+      ${p.id === viewer && (humans().length > 1 || app.net) ? '<span class="tag dark">You</span>' : ''}
       <span class="pcard-vp" title="Victory points"><b>${own ? pub + hidden : pub}</b><small>VP</small></span>
     </div>
     <div class="pcard-stats">
@@ -427,6 +647,7 @@ function renderPlayerCard(p, viewer) {
       ${own && hidden && s.phase !== 'over' ? `<span class="badge quiet">+${hidden} hidden VP</span>` : ''}
       ${needDiscard ? `<span class="badge warn">Discarding ${s.discards[p.id]}</span>` : ''}
     </div>` : ''}
+    ${isHost() && offline && !p.ai && s.phase !== 'over' ? `<button class="btn small takeover" data-action="takeover" data-pid="${p.id}">${icon('cpu', { size: 14 })}Let the computer play</button>` : ''}
   </div>`;
 }
 
@@ -609,6 +830,21 @@ function renderCover() {
   </div>`;
 }
 
+function renderLostCover() {
+  const n = app.net;
+  return `<div class="cover">
+    <div class="cover-card">
+      <p class="muted">Room ${esc(n.code)}</p>
+      <h2>Connection lost</h2>
+      <p>${n.gaveUp ? 'Could not reach the host. They may have closed the game.' : 'Trying to reconnect to the host…'}</p>
+      <div class="cover-actions">
+        ${n.gaveUp ? '<button class="btn primary" data-action="retry">Try again</button>' : ''}
+        <button class="btn" data-action="leave">Leave game</button>
+      </div>
+    </div>
+  </div>`;
+}
+
 // ---------------------------------------------------------------------------
 // Modals
 
@@ -648,6 +884,13 @@ function forcedModal() {
   return null;
 }
 
+/** Online: a trade offer waiting for this player's answer. */
+function offerWaiting() {
+  const s = S();
+  return !!(app.net && s && s.phase === 'play' && s.offer && s.offer.responses[app.net.seat] === 'pending' &&
+    app.offerDismissed !== s.offer.id);
+}
+
 function modalFrame(title, body, { wide = false, closable = true, foot = '' } = {}) {
   return `<div class="modal-root"><div class="scrim" ${closable ? 'data-action="close-modal"' : ''}></div>
     <div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
@@ -660,6 +903,8 @@ function modalFrame(title, body, { wide = false, closable = true, foot = '' } = 
 function renderModal() {
   const forced = app.screen === 'game' ? forcedModal() : null;
   if (forced && (!app.modal || app.modal.type !== forced.type)) app.modal = forced;
+  if (!forced && app.screen === 'game' && offerWaiting() && (!app.modal || app.modal.type === 'offer')) app.modal = { type: 'offer' };
+  if (app.modal && app.modal.type === 'offer' && !offerWaiting()) app.modal = null;
   const m = app.modal;
   if (!m) { app.renderedModal = null; return ''; }
   const html = modalHtml(m);
@@ -676,9 +921,10 @@ function modalHtml(m) {
     case 'discard': return renderDiscard(m);
     case 'steal': return renderSteal();
     case 'trade': return renderTrade();
+    case 'offer': return renderOfferPrompt();
     case 'dev': return renderDevModal(m);
     case 'gameover': return renderGameOver();
-    case 'confirm-new': return modalFrame('Start a new game?', '<p>The current game will be lost.</p>', {
+    case 'confirm-new': return modalFrame(isHost() ? 'End the online game?' : 'Start a new game?', `<p>${isHost() ? 'The room closes and everyone returns to the start screen.' : 'The current game will be lost.'}</p>`, {
       foot: '<button class="btn" data-action="close-modal">Keep playing</button><button class="btn primary" data-action="new-game">New game</button>',
     });
     default: return '';
@@ -717,7 +963,7 @@ function renderSteal() {
       const p = s.players[id];
       return `<button class="choice" data-action="steal" data-pid="${id}" style="--pc:${p.colorHex}">
         <span class="pcard-color"></span><span class="choice-name">${esc(p.name)}</span>
-        <span class="muted">${G.handTotal(p.resources)} cards</span></button>`;
+        <span class="muted">${G.cardCount(p)} cards</span></button>`;
     }).join('')}</div>`;
   return modalFrame('Steal a card', body, { closable: false });
 }
@@ -774,26 +1020,47 @@ function renderTrade() {
   } else {
     const others = s.players.filter((o) => o.id !== pid);
     const ready = G.handTotal(t.offer) > 0 && G.handTotal(t.want) > 0 && RESOURCES.every((r) => !(t.offer[r] && t.want[r]));
-    const responses = t.responses;
+    const offer = s.offer && s.offer.from === pid ? s.offer : null;
     body = `<div class="offer-grid">
       <div><div class="field-label">You give</div><div class="steppers">${RESOURCES.map((r) => stepper('offer', r, t.offer[r], p.resources[r])).join('')}</div></div>
       <div><div class="field-label">You want</div><div class="steppers">${RESOURCES.map((r) => stepper('want', r, t.want[r], 9)).join('')}</div></div>
     </div>
+    ${offer ? `<p class="offer-line">Offered <b>${esc(fmt(offer.give))}</b> for <b>${esc(fmt(offer.get))}</b></p>` : ''}
     <div class="responses">
       ${others.map((o) => {
-        const r = responses ? responses[o.id] : null;
+        const r = offer ? offer.responses[o.id] : null;
         let ctl = '<span class="muted small">—</span>';
         if (r === 'accept') ctl = `<span class="resp ok">Accepts</span><button class="btn small primary" data-action="do-trade" data-pid="${o.id}">Trade</button>`;
         else if (r === 'decline') ctl = '<span class="resp no">Declines</span>';
-        else if (r === 'ask') ctl = `<span class="muted small">${esc(o.name)}, accept?</span><button class="btn small" data-action="resp" data-pid="${o.id}" data-v="decline">No</button><button class="btn small primary" data-action="resp" data-pid="${o.id}" data-v="accept">Yes</button>`;
+        else if (r === 'pending' && !app.net && !o.ai) ctl = `<span class="muted small">${esc(o.name)}, accept?</span><button class="btn small" data-action="resp" data-pid="${o.id}" data-v="0">No</button><button class="btn small primary" data-action="resp" data-pid="${o.id}" data-v="1">Yes</button>`;
+        else if (r === 'pending') ctl = '<span class="resp wait"><i class="status-dot pulse"></i>Deciding…</span>';
         return `<div class="resp-row" style="--pc:${o.colorHex}"><span class="pcard-color"></span><span class="choice-name">${esc(o.name)}</span>
-          <span class="muted small">${G.handTotal(o.resources)} cards</span><span class="resp-ctl">${ctl}</span></div>`;
+          <span class="muted small">${G.cardCount(o)} cards</span><span class="resp-ctl">${ctl}</span></div>`;
       }).join('')}
     </div>`;
     foot = `<button class="btn" data-action="close-modal">Done</button>
-      <button class="btn primary" data-action="propose" ${ready ? '' : 'disabled'}>${responses ? 'Propose again' : 'Propose trade'}</button>`;
+      <button class="btn primary" data-action="propose" ${ready ? '' : 'disabled'}>${offer ? 'Make new offer' : 'Propose trade'}</button>`;
   }
   return modalFrame('Trade', tabs + body, { wide: true, foot });
+}
+
+function renderOfferPrompt() {
+  const s = S();
+  const o = s.offer;
+  const me = s.players[app.net.seat];
+  const from = s.players[o.from];
+  const can = RESOURCES.every((r) => me.resources[r] >= o.get[r]);
+  const side = (hand) => RESOURCES.filter((r) => hand[r]).map((r) => resChip(r, hand[r], { size: 16 })).join('');
+  const body = `<div class="offer-box" style="--pc:${from.colorHex}">
+      <div><div class="field-label">${esc(from.name)} gives you</div><div class="offer-chips">${side(o.give)}</div></div>
+      <div class="bank-arrow">${icon('trade', { size: 22 })}</div>
+      <div><div class="field-label">You give ${esc(from.name)}</div><div class="offer-chips">${side(o.get)}</div></div>
+    </div>
+    ${can ? '' : '<p class="muted small">You don’t have the cards they asked for.</p>'}`;
+  return modalFrame(`Trade offer from ${esc(from.name)}`, body, {
+    foot: `<button class="btn" data-action="offer-reply" data-v="0">Decline</button>
+      <button class="btn primary" data-action="offer-reply" data-v="1" ${can ? '' : 'disabled'}>Accept</button>`,
+  });
 }
 
 function renderRules() {
@@ -822,12 +1089,20 @@ function renderMenu() {
   const body = `<div class="menu-list">
     <div class="menu-row"><span>Map</span><span>${s.config.shape === 'classic' ? 'Classic' : 'Random'} island · ${seed}</span></div>
     <div class="menu-row"><span>Points to win</span><span>${s.config.target}</span></div>
-    <div class="menu-row"><span>Computer speed</span>
-      <div class="seg small">${['slow', 'normal', 'fast'].map((v) => `<button class="${prefs.speed === v ? 'on' : ''}" data-action="speed" data-v="${v}">${v[0].toUpperCase() + v.slice(1)}</button>`).join('')}</div></div>
-    <p class="muted small">Your game is saved in this browser after every move, so you can close the tab and come back.</p>
+    ${app.net ? `<div class="menu-row"><span>Room</span><span class="menu-room"><code>${esc(app.net.code)}</code>
+      <button class="btn small" data-action="copy-link">${icon('link', { size: 14 })}Copy link</button></span></div>` : ''}
+    ${isClient() ? '' : `<div class="menu-row"><span>Computer speed</span>
+      <div class="seg small">${['slow', 'normal', 'fast'].map((v) => `<button class="${prefs.speed === v ? 'on' : ''}" data-action="speed" data-v="${v}">${v[0].toUpperCase() + v.slice(1)}</button>`).join('')}</div></div>`}
+    <p class="muted small">${isClient()
+      ? 'The host’s browser runs this game. If you lose connection, open the invite link again to return to your seat.'
+      : isHost()
+        ? 'You are hosting. Keep this tab open: closing it pauses the game for everyone. Reloading reopens the room.'
+        : 'Your game is saved in this browser after every move, so you can close the tab and come back.'}</p>
   </div>`;
   return modalFrame('Menu', body, {
-    foot: `${s.phase === 'over' ? '<button class="btn" data-action="results">Results</button>' : ''}<button class="btn" data-action="confirm-new">New game</button><button class="btn primary" data-action="close-modal">Back to game</button>`,
+    foot: `${s.phase === 'over' ? '<button class="btn" data-action="results">Results</button>' : ''}
+      ${isClient() ? '<button class="btn" data-action="leave">Leave game</button>' : `<button class="btn" data-action="confirm-new">${isHost() ? 'End game' : 'New game'}</button>`}
+      <button class="btn primary" data-action="close-modal">Back to game</button>`,
   });
 }
 
@@ -860,9 +1135,70 @@ function renderGameOver() {
 // ---------------------------------------------------------------------------
 // Actions
 
-function run(fn, ...args) {
+// Every move goes through one table so the same code runs for local play,
+// for the host, and for moves that arrive over the network.
+function intArg(x, max) {
+  const n = Number(x);
+  if (!Number.isInteger(n) || n < 0 || n >= max) throw new G.RuleError('That move is not valid.');
+  return n;
+}
+const vtx = (s, v) => intArg(v, s.board.vertices.length);
+const edg = (s, e) => intArg(e, s.board.edges.length);
+const hexArg = (s, h) => intArg(h, s.board.hexes.length);
+const seatArg = (s, p) => intArg(p, s.players.length);
+const resArg = (r) => { if (!RESOURCES.includes(r)) throw new G.RuleError('Choose a resource.'); return r; };
+const handArg = (h) => Object.fromEntries(RESOURCES.map((r) => [r, Math.max(0, Math.floor(Number(h && h[r]) || 0))]));
+
+const ACTIONS = {
+  placeSetupSettlement: (s, p, v) => G.placeSetupSettlement(s, p, vtx(s, v)),
+  placeSetupRoad: (s, p, e) => G.placeSetupRoad(s, p, edg(s, e)),
+  rollDice: (s, p, dice, trusted) => G.rollDice(s, p, trusted ? dice : null),
+  discard: (s, p, h) => G.discard(s, p, handArg(h)),
+  moveRobber: (s, p, h) => G.moveRobber(s, p, hexArg(s, h)),
+  steal: (s, p, t) => G.steal(s, p, seatArg(s, t)),
+  buildRoad: (s, p, e) => G.buildRoad(s, p, edg(s, e)),
+  buildSettlement: (s, p, v) => G.buildSettlement(s, p, vtx(s, v)),
+  buildCity: (s, p, v) => G.buildCity(s, p, vtx(s, v)),
+  buyDevCard: (s, p) => G.buyDevCard(s, p),
+  playKnight: (s, p) => G.playKnight(s, p),
+  playRoadBuilding: (s, p) => G.playRoadBuilding(s, p),
+  playYearOfPlenty: (s, p, a, b) => G.playYearOfPlenty(s, p, resArg(a), resArg(b)),
+  playMonopoly: (s, p, r) => G.playMonopoly(s, p, resArg(r)),
+  skipFreeRoads: (s, p) => G.skipFreeRoads(s, p),
+  bankTrade: (s, p, a, b) => G.bankTrade(s, p, resArg(a), resArg(b)),
+  proposeTrade: (s, p, give, get) => G.proposeTrade(s, p, handArg(give), handArg(get)),
+  respondTrade: (s, p, yes) => G.respondTrade(s, p, !!yes),
+  acceptTrade: (s, p, t) => G.acceptTrade(s, p, seatArg(s, t)),
+  cancelTrade: (s, p) => G.cancelTrade(s, p),
+  endTurn: (s, p) => G.endTurn(s, p),
+};
+
+/** Apply a move to the authoritative state. Throws RuleError when illegal. */
+function applyAction(name, pid, args, trusted) {
+  const fn = ACTIONS[name];
+  if (!fn) throw new G.RuleError('Unknown move.');
+  const s = S();
+  if (name === 'rollDice') fn(s, pid, args[0], trusted);
+  else fn(s, pid, ...args);
+  if (name === 'proposeTrade') {
+    // Computers answer offers straight away.
+    for (const o of s.players) {
+      if (o.ai && o.id !== pid) G.respondTrade(s, o.id, AI.evaluateOffer(s, o.id, s.offer.give, s.offer.get, pid));
+    }
+  }
+}
+
+/**
+ * Make a move for `pid`. Locally and on the host it runs immediately; on a
+ * client it is sent to the host, which answers with the new state.
+ */
+function dispatch(name, pid, ...args) {
+  if (isClient()) {
+    app.net.link.send({ t: 'action', name, args });
+    return true;
+  }
   try {
-    fn(S(), ...args);
+    applyAction(name, pid, args, true);
   } catch (e) {
     if (e instanceof G.RuleError) { toast(esc(e.message), 'error'); return false; }
     throw e;
@@ -882,9 +1218,10 @@ function update() {
   if (app.modal && app.modal.type === 'steal' && s.step !== 'steal') app.modal = null;
   if (app.modal && app.modal.type === 'discard' && (s.step !== 'discard' || !s.discards[app.modal.pid])) app.modal = null;
   notify();
-  saveGame();
+  if (!isClient()) saveGame();
   renderGame();
-  schedule();
+  if (isHost()) broadcastState();
+  if (!isClient()) schedule();
 }
 
 function notify() {
@@ -893,11 +1230,33 @@ function notify() {
   if (s.lastSteal && s.lastSteal.seq > app.lastSeenSteal) {
     app.lastSeenSteal = s.lastSteal.seq;
     const { thief, victim, resource } = s.lastSteal;
-    const label = `<b>${RESOURCE_INFO[resource].label}</b>`;
-    if (v === thief) toast(`You stole 1 ${label} from ${esc(s.players[victim].name)}.`);
+    // Bystanders only see a redacted steal (resource is null): nothing to announce.
+    const label = RESOURCE_INFO[resource] ? `<b>${RESOURCE_INFO[resource].label}</b>` : null;
+    if (!label) { /* not involved */ }
+    else if (v === thief) toast(`You stole 1 ${label} from ${esc(s.players[victim].name)}.`);
     else if (v === victim) toast(`${esc(s.players[thief].name)} stole 1 ${label} from you.`, 'warn');
   }
+  // Newly bought development card.
+  const me = v !== null && v !== undefined ? s.players[v] : null;
+  if (me) {
+    const n = me.dev.length;
+    if (app.lastDevCount !== null && n === app.lastDevCount + 1) {
+      const card = me.dev[n - 1];
+      if (card.turn === s.turn && DEV_INFO[card.type]) toast(`You drew <b>${DEV_INFO[card.type].label}</b>.`);
+    }
+    app.lastDevCount = n;
+  }
+  // Online: tell players when it becomes their turn.
+  if (app.net && s.phase === 'play' && s.current === app.net.seat && s.step === 'preroll' && app.lastTurnNotified !== s.turn) {
+    app.lastTurnNotified = s.turn;
+    toast('<b>Your turn.</b> Roll the dice.');
+    if (document.hidden) document.title = `● Your turn — ${GAME_TITLE}`;
+  }
 }
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) document.title = `${GAME_TITLE} — settle, trade, build`;
+});
 
 function afterAction() {
   update();
@@ -947,6 +1306,28 @@ function runAI(pid) {
 
 function animateRoll(pid) {
   const s = S();
+  if (isClient()) {
+    // The host rolls; spin the dice until its answer arrives.
+    const before = s.rollId || 0;
+    app.rolling = [1, 1];
+    dispatch('rollDice', pid);
+    const started = performance.now();
+    const spin = () => {
+      if (!app.rolling) return;
+      if ((S().rollId || 0) !== before || performance.now() - started > 5000) {
+        app.rolling = null;
+        update();
+        return;
+      }
+      app.rolling = [1 + Math.floor(Math.random() * 6), 1 + Math.floor(Math.random() * 6)];
+      const el = root.querySelector('.dice');
+      if (el) el.innerHTML = dieFace(app.rolling[0]) + dieFace(app.rolling[1]);
+      setTimeout(spin, 70);
+    };
+    renderGame();
+    setTimeout(spin, 70);
+    return;
+  }
   const final = [1 + Math.floor(Math.random() * 6), 1 + Math.floor(Math.random() * 6)];
   app.rolling = [1 + Math.floor(Math.random() * 6), 1 + Math.floor(Math.random() * 6)];
   renderGame();
@@ -955,7 +1336,7 @@ function animateRoll(pid) {
   const tick = () => {
     if (performance.now() - started >= dur) {
       app.rolling = null;
-      run(G.rollDice, pid, final);
+      dispatch('rollDice', pid, final);
       afterAction();
       return;
     }
@@ -980,18 +1361,18 @@ function handleGameClick(t, ev) {
     const h = t.closest('[data-hex]');
     if (v) {
       const id = Number(v.dataset.vertex);
-      if (s.phase === 'setup') run(G.placeSetupSettlement, ctrl, id);
-      else if (app.mode === 'settlement') { if (run(G.buildSettlement, ctrl, id)) app.mode = null; }
-      else if (app.mode === 'city') { if (run(G.buildCity, ctrl, id)) app.mode = null; }
+      if (s.phase === 'setup') dispatch('placeSetupSettlement', ctrl, id);
+      else if (app.mode === 'settlement') { if (dispatch('buildSettlement', ctrl, id)) app.mode = null; }
+      else if (app.mode === 'city') { if (dispatch('buildCity', ctrl, id)) app.mode = null; }
       afterAction();
     } else if (e) {
       const id = Number(e.dataset.edge);
-      if (s.phase === 'setup') run(G.placeSetupRoad, ctrl, id);
-      else if (s.step === 'roadBuilding') run(G.buildRoad, ctrl, id);
-      else if (app.mode === 'road') { if (run(G.buildRoad, ctrl, id)) app.mode = null; }
+      if (s.phase === 'setup') dispatch('placeSetupRoad', ctrl, id);
+      else if (s.step === 'roadBuilding') dispatch('buildRoad', ctrl, id);
+      else if (app.mode === 'road') { if (dispatch('buildRoad', ctrl, id)) app.mode = null; }
       afterAction();
     } else if (h) {
-      run(G.moveRobber, ctrl, Number(h.dataset.hex));
+      dispatch('moveRobber', ctrl, Number(h.dataset.hex));
       afterAction();
     }
     return;
@@ -1004,7 +1385,28 @@ function handleGameClick(t, ev) {
     case 'menu': openModal({ type: 'menu' }); break;
     case 'close-modal':
       if (m && m.type === 'gameover') app.resultsDismissed = true;
+      if (m && m.type === 'offer') { replyToOffer(false); break; }
+      if (m && m.type === 'trade' && s.offer && s.offer.from === ctrl) dispatch('cancelTrade', ctrl);
       closeModal();
+      break;
+    case 'offer-reply':
+      replyToOffer(t.dataset.v === '1');
+      break;
+    case 'takeover': {
+      const pl = s.players[Number(t.dataset.pid)];
+      if (isHost() && pl && !pl.ai) {
+        pl.ai = true;
+        pl.takenOver = true;
+        G.log(s, `The computer plays for ${pl.name} until they return.`, pl.id, 'system');
+        update();
+      }
+      break;
+    }
+    case 'copy-link':
+      copyInvite();
+      break;
+    case 'leave':
+      leaveRoom();
       break;
     case 'confirm-new':
       if (s.phase === 'over') { handleGameClick({ dataset: { action: 'new-game' } }); break; }
@@ -1015,7 +1417,12 @@ function handleGameClick(t, ev) {
       app.modal = null;
       update();
       break;
+    case 'retry':
+      reconnect(true);
+      break;
     case 'new-game':
+      if (isClient()) { leaveRoom(); break; }
+      if (isHost()) closeRoom(true);
       clearTimeout(app.aiTimer);
       try { localStorage.removeItem(SAVE_KEY); } catch { /* ignore */ }
       app.screen = 'setup';
@@ -1046,20 +1453,15 @@ function handleGameClick(t, ev) {
       renderGame();
       break;
     case 'skip-roads':
-      run(G.skipFreeRoads, ctrl);
+      dispatch('skipFreeRoads', ctrl);
       afterAction();
       break;
-    case 'buy-dev': {
-      const before = s.players[ctrl].dev.length;
-      if (run(G.buyDevCard, ctrl)) {
-        const card = s.players[ctrl].dev[before];
-        toast(`You drew <b>${DEV_INFO[card.type].label}</b>.`);
-      }
+    case 'buy-dev':
+      dispatch('buyDevCard', ctrl);
       afterAction();
       break;
-    }
     case 'end-turn':
-      if (run(G.endTurn, ctrl)) {
+      if (dispatch('endTurn', ctrl)) {
         app.mode = null;
         const next = s.players[s.current];
         if (!next.ai && humans().length > 1) app.revealed = null;
@@ -1068,8 +1470,8 @@ function handleGameClick(t, ev) {
       break;
     case 'dev': {
       const type = t.dataset.type;
-      if (type === 'knight') { run(G.playKnight, ctrl); afterAction(); break; }
-      if (type === 'roadBuilding') { run(G.playRoadBuilding, ctrl); afterAction(); break; }
+      if (type === 'knight') { dispatch('playKnight', ctrl); afterAction(); break; }
+      if (type === 'roadBuilding') { dispatch('playRoadBuilding', ctrl); afterAction(); break; }
       openModal({ type: 'dev', card: type, picks: [], pick: null });
       break;
     }
@@ -1087,8 +1489,8 @@ function handleGameClick(t, ev) {
       break;
     case 'play-dev': {
       let ok = false;
-      if (m.card === 'yearOfPlenty') ok = run(G.playYearOfPlenty, ctrl, m.picks[0], m.picks[1]);
-      if (m.card === 'monopoly') ok = run(G.playMonopoly, ctrl, m.pick);
+      if (m.card === 'yearOfPlenty') ok = dispatch('playYearOfPlenty', ctrl, m.picks[0], m.picks[1]);
+      if (m.card === 'monopoly') ok = dispatch('playMonopoly', ctrl, m.pick);
       if (ok) app.modal = null;
       afterAction();
       break;
@@ -1103,16 +1505,16 @@ function handleGameClick(t, ev) {
       break;
     }
     case 'confirm-discard':
-      if (run(G.discard, m.pid, m.pick)) app.modal = null;
+      if (dispatch('discard', m.pid, m.pick)) app.modal = null;
       afterAction();
       break;
     case 'steal':
-      run(G.steal, s.current, Number(t.dataset.pid));
+      dispatch('steal', s.current, Number(t.dataset.pid));
       app.modal = null;
       afterAction();
       break;
     case 'trade':
-      app.trade = { tab: 'bank', give: null, get: null, offer: G.emptyHand(), want: G.emptyHand(), responses: null };
+      app.trade = { tab: 'bank', give: null, get: null, offer: G.emptyHand(), want: G.emptyHand() };
       openModal({ type: 'trade' });
       break;
     case 'trade-tab':
@@ -1130,7 +1532,7 @@ function handleGameClick(t, ev) {
       break;
     case 'bank-trade': {
       const { give, get } = app.trade;
-      if (run(G.bankTrade, ctrl, give, get)) {
+      if (dispatch('bankTrade', ctrl, give, get)) {
         if (s.players[ctrl].resources[give] < G.tradeRatios(s, ctrl)[give]) app.trade.give = null;
       }
       update();
@@ -1145,42 +1547,38 @@ function handleGameClick(t, ev) {
         const other = side === 'offer' ? app.trade.want : app.trade.offer;
         other[r] = 0;
       } else if (hand[r] > 0) hand[r]--;
-      app.trade.responses = null;
       renderModalInPlace();
       break;
     }
     case 'propose': {
       const tr = app.trade;
-      tr.responses = {};
-      for (const o of s.players) {
-        if (o.id === ctrl) continue;
-        if (o.ai) tr.responses[o.id] = AI.evaluateOffer(s, o.id, tr.offer, tr.want, ctrl) ? 'accept' : 'decline';
-        else {
-          const can = RESOURCES.every((r) => o.resources[r] >= tr.want[r]);
-          tr.responses[o.id] = can ? 'ask' : 'decline';
-        }
-      }
-      G.log(s, `${s.players[ctrl].name} offers ${fmt(tr.offer)} for ${fmt(tr.want)}.`, ctrl, 'trade');
+      dispatch('proposeTrade', ctrl, tr.offer, tr.want);
       update();
       break;
     }
     case 'resp':
-      app.trade.responses[Number(t.dataset.pid)] = t.dataset.v;
-      renderModalInPlace();
+      dispatch('respondTrade', Number(t.dataset.pid), t.dataset.v === '1');
+      update();
       break;
-    case 'do-trade': {
-      const tr = app.trade;
-      if (run(G.playerTrade, ctrl, Number(t.dataset.pid), tr.offer, tr.want)) {
-        tr.offer = G.emptyHand();
-        tr.want = G.emptyHand();
-        tr.responses = null;
+    case 'do-trade':
+      if (dispatch('acceptTrade', ctrl, Number(t.dataset.pid))) {
+        app.trade.offer = G.emptyHand();
+        app.trade.want = G.emptyHand();
       }
       update();
       break;
-    }
     default:
       break;
   }
+}
+
+function replyToOffer(yes) {
+  const s = S();
+  if (!s.offer) return;
+  app.offerDismissed = s.offer.id;
+  dispatch('respondTrade', app.net ? app.net.seat : viewerId(), yes);
+  app.modal = null;
+  update();
 }
 
 function fmt(hand) {
@@ -1191,6 +1589,360 @@ function renderModalInPlace() {
   document.querySelectorAll('.modal-root').forEach((n) => n.remove());
   const html = renderModal();
   if (html) root.insertAdjacentHTML('beforeend', html);
+}
+
+// ---------------------------------------------------------------------------
+// Online play
+//
+// The host's browser owns the real game state. Clients send moves as
+// {t:'action'} messages; the host checks them with the same rules engine and
+// sends every player a copy of the state with other players' cards hidden.
+
+function refresh() {
+  if (app.screen === 'game' && app.state) update();
+  else renderSetup();
+}
+
+const cleanName = (n) => String(n || '').replace(/\s+/g, ' ').trim().slice(0, 16) || 'Player';
+
+function uniqueName(name) {
+  const taken = new Set(app.config.players.map((p) => p.name.toLowerCase()));
+  if (!taken.has(name.toLowerCase())) return name;
+  for (let k = 2; ; k++) if (!taken.has(`${name} ${k}`.toLowerCase())) return `${name} ${k}`;
+}
+
+function lobbyView(you) {
+  const c = app.config;
+  return {
+    players: c.players.map((p) => ({
+      name: p.name, color: p.color, ai: !!p.ai, host: !!p.host, connected: p.remote ? !!p.connected : true,
+    })),
+    shape: c.shape, layout: c.layout, seed: c.seed, target: c.target, you,
+  };
+}
+
+function hostRoom() {
+  const name = cleanName(prefs.name || 'Host');
+  prefs.name = name;
+  savePrefs();
+  const c = app.config;
+  const color = (c.players[0] && c.players[0].color) || 'vermilion';
+  c.players = [{ name, color, ai: false, host: true }];
+  openHostRoom(newRoomCode());
+  renderSetup();
+}
+
+function openHostRoom(code) {
+  const net = { role: 'host', code, status: 'connecting', error: '', seat: 0, conns: new Map(), sentBoard: new Set() };
+  app.net = net;
+  net.room = new HostRoom(code, {
+    onReady: () => { if (app.net !== net) return; net.status = 'open'; net.error = ''; refresh(); },
+    onJoin: () => {},
+    onMessage: (id, msg) => { if (app.net === net) hostMessage(id, msg); },
+    onLeave: (id) => { if (app.net === net) hostLeave(id); },
+    onError: (err) => {
+      if (app.net !== net) return;
+      net.status = 'error';
+      net.error = describeError(err);
+      if (app.screen === 'game') toast(esc(net.error), 'error');
+      refresh();
+    },
+  });
+}
+
+function hostMessage(connId, msg) {
+  const net = app.net;
+  if (msg.t === 'hello') { hostHello(connId, msg); return; }
+  const cid = net.conns.get(connId);
+  if (!cid || msg.t !== 'action') return;
+  const s = S();
+  if (!s || app.screen !== 'game') return;
+  const seat = s.players.findIndex((p) => p.clientId === cid);
+  if (seat < 0 || s.players[seat].ai) return;
+  if (typeof msg.name !== 'string' || !Object.prototype.hasOwnProperty.call(ACTIONS, msg.name) || !Array.isArray(msg.args)) return;
+  try {
+    applyAction(msg.name, seat, msg.args.slice(0, 3), false);
+  } catch (e) {
+    if (e instanceof G.RuleError) net.room.send(connId, { t: 'error', message: e.message });
+    else console.error(e);
+    return;
+  }
+  update();
+}
+
+function hostHello(connId, msg) {
+  const net = app.net;
+  const cid = String(msg.clientId || '').slice(0, 64);
+  if (!cid) return;
+  const name = cleanName(msg.name);
+  // A player reconnecting replaces their old connection.
+  for (const [id, c] of [...net.conns]) {
+    if (c === cid && id !== connId) { net.conns.delete(id); net.room.drop(id); }
+  }
+  const s = S();
+  if (app.screen === 'game' && s) {
+    let seat = s.players.findIndex((p) => p.clientId === cid);
+    if (seat < 0) {
+      // Same name, empty seat: someone back on a new device.
+      seat = s.players.findIndex((p) => p.clientId && !(s.presence && s.presence[p.id]) && p.name.toLowerCase() === name.toLowerCase());
+    }
+    if (seat < 0) {
+      net.room.send(connId, { t: 'reject', reason: 'That game has already started.' });
+      net.room.drop(connId);
+      return;
+    }
+    const p = s.players[seat];
+    p.clientId = cid;
+    net.conns.set(connId, cid);
+    net.sentBoard.delete(connId);
+    s.presence = s.presence || {};
+    s.presence[seat] = true;
+    if (p.takenOver) {
+      p.ai = false;
+      p.takenOver = false;
+      G.log(s, `${p.name} is back and takes over from the computer.`, seat, 'system');
+    }
+    toast(`${esc(p.name)} is connected.`);
+    update();
+    return;
+  }
+  const c = app.config;
+  let idx = c.players.findIndex((p) => p.clientId === cid);
+  if (idx < 0) {
+    if (c.players.length >= 4) {
+      net.room.send(connId, { t: 'reject', reason: 'That room is full.' });
+      net.room.drop(connId);
+      return;
+    }
+    const used = new Set(c.players.map((p) => p.color));
+    const color = PLAYER_COLORS.find((x) => !used.has(x.id)).id;
+    c.players.push({ name: uniqueName(name), color, ai: false, remote: true, clientId: cid, connected: true });
+    idx = c.players.length - 1;
+    toast(`${esc(name)} joined the room.`);
+  } else {
+    c.players[idx].connected = true;
+  }
+  net.conns.set(connId, cid);
+  broadcastLobby();
+  renderSetup();
+}
+
+function hostLeave(connId) {
+  const net = app.net;
+  const cid = net.conns.get(connId);
+  net.conns.delete(connId);
+  net.sentBoard.delete(connId);
+  if (!cid || [...net.conns.values()].includes(cid)) return;
+  const s = S();
+  if (app.screen === 'game' && s) {
+    const seat = s.players.findIndex((p) => p.clientId === cid);
+    if (seat < 0) return;
+    s.presence[seat] = false;
+    toast(`${esc(s.players[seat].name)} lost connection.`, 'warn');
+    update();
+    return;
+  }
+  const idx = app.config.players.findIndex((p) => p.clientId === cid);
+  if (idx >= 0) {
+    toast(`${esc(app.config.players[idx].name)} left the room.`);
+    app.config.players.splice(idx, 1);
+    broadcastLobby();
+    renderSetup();
+  }
+}
+
+function kickClient(cid, reason) {
+  const net = app.net;
+  for (const [id, c] of [...net.conns]) {
+    if (c !== cid) continue;
+    net.room.send(id, { t: 'reject', reason });
+    net.conns.delete(id);
+    net.room.drop(id);
+  }
+}
+
+function broadcastLobby() {
+  if (!isHost()) return;
+  const net = app.net;
+  for (const [connId, cid] of net.conns) {
+    const idx = app.config.players.findIndex((p) => p.clientId === cid);
+    if (idx >= 0) net.room.send(connId, { t: 'lobby', lobby: lobbyView(idx) });
+  }
+}
+
+function broadcastState() {
+  const s = S();
+  const net = app.net;
+  for (const [connId, cid] of net.conns) {
+    const seat = s.players.findIndex((p) => p.clientId === cid);
+    if (seat < 0) continue;
+    const copy = G.redactFor(s, seat);
+    copy.log = copy.log.slice(-80); // the log panel shows the last 80 entries
+    // The board never changes during a game; send it once per connection.
+    if (net.sentBoard.has(connId)) delete copy.board;
+    else net.sentBoard.add(connId);
+    net.room.send(connId, { t: 'state', seat, state: copy });
+  }
+}
+
+function closeRoom(silent = false) {
+  const net = app.net;
+  if (!net || net.role !== 'host') return;
+  for (const id of net.conns.keys()) net.room.send(id, { t: 'closed' });
+  setTimeout(() => net.room.close(), 300);
+  app.net = null;
+  app.config.players = app.config.players.filter((p) => !p.remote).map((p) => ({ name: p.name, color: p.color, ai: !!p.ai }));
+  while (app.config.players.length < 2) {
+    const used = new Set(app.config.players.map((p) => p.color));
+    app.config.players.push({ name: DEFAULT_NAMES[app.config.players.length], color: PLAYER_COLORS.find((x) => !used.has(x.id)).id, ai: true });
+  }
+  if (!silent) renderSetup();
+}
+
+function copyInvite() {
+  const link = inviteLink(app.net.code);
+  const done = () => toast('Invite link copied. Send it to your friends.');
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(link).then(done, () => toast(`Invite link: ${esc(link)}`));
+  } else {
+    toast(`Invite link: ${esc(link)}`);
+  }
+}
+
+// --- Client side ---
+
+function joinRoom(codeRaw) {
+  const code = normaliseCode(codeRaw);
+  const name = cleanName(prefs.name);
+  if (code.length < 4) { app.joinError = 'Enter the room code your host shared.'; renderSetup(); return; }
+  if (!String(prefs.name || '').trim()) { app.joinError = 'Enter your name.'; renderSetup(); return; }
+  prefs.name = name;
+  savePrefs();
+  app.joinError = '';
+  app.net = { role: 'client', code, status: 'connecting', seat: null, lobby: null, attempts: 0, gaveUp: false, board: null };
+  connectClient();
+  renderSetup();
+}
+
+function connectClient() {
+  const net = app.net;
+  if (net.link) net.link.close();
+  const link = new ClientLink(net.code, {
+    onOpen: () => {
+      if (app.net !== net || net.link !== link) return;
+      net.attempts = 0;
+      net.gaveUp = false;
+      link.send({ t: 'hello', clientId: getClientId(), name: prefs.name });
+    },
+    onMessage: (msg) => { if (app.net === net && net.link === link) clientMessage(msg); },
+    onClose: () => { if (app.net === net && net.link === link) clientLost(); },
+    onError: (err) => { if (app.net === net && net.link === link) clientError(err); },
+  });
+  net.link = link;
+}
+
+function clientMessage(msg) {
+  const net = app.net;
+  switch (msg.t) {
+    case 'lobby':
+      net.lobby = msg.lobby;
+      net.status = 'open';
+      if (app.screen !== 'game') renderSetup();
+      break;
+    case 'state': {
+      const state = msg.state;
+      if (!state.board) state.board = net.board;
+      else net.board = state.board;
+      if (!state.board) return;
+      const first = app.screen !== 'game' || !app.state;
+      app.state = state;
+      net.seat = msg.seat;
+      net.status = 'open';
+      if (first) {
+        app.screen = 'game';
+        app.modal = null;
+        app.mode = null;
+        app.lastDevCount = null;
+        app.lastSeenSteal = state.lastSteal ? state.lastSteal.seq : 0;
+        app.lastRollId = state.rollId || 0;
+        app.resultsDismissed = false;
+      }
+      if (app.rolling) app.rolling = null;
+      update();
+      break;
+    }
+    case 'error':
+      app.rolling = null;
+      toast(esc(msg.message || 'That move is not allowed.'), 'error');
+      refresh();
+      break;
+    case 'reject':
+    case 'closed':
+      endClient(msg.t === 'closed' ? 'The host closed the room.' : (msg.reason || 'Could not join the room.'));
+      break;
+    default:
+      break;
+  }
+}
+
+function clientLost() {
+  const net = app.net;
+  if (app.screen !== 'game') {
+    endClient(net.lobby ? 'Lost connection to the host.' : 'Could not connect to that room.');
+    return;
+  }
+  net.status = 'lost';
+  app.rolling = null;
+  scheduleReconnect();
+  renderGame();
+}
+
+function clientError(err) {
+  const net = app.net;
+  if (app.screen !== 'game') { endClient(describeError(err)); return; }
+  net.status = 'lost';
+  scheduleReconnect();
+  renderGame();
+}
+
+function scheduleReconnect() {
+  const net = app.net;
+  clearTimeout(net.retryTimer);
+  if (net.attempts >= 12) { net.gaveUp = true; return; }
+  net.attempts++;
+  net.retryTimer = setTimeout(() => { if (app.net === net && net.status === 'lost') connectClient(); }, 2500);
+}
+
+function reconnect() {
+  const net = app.net;
+  if (!net || net.role !== 'client') return;
+  net.attempts = 0;
+  net.gaveUp = false;
+  connectClient();
+  renderGame();
+}
+
+function endClient(message) {
+  const net = app.net;
+  if (net) {
+    clearTimeout(net.retryTimer);
+    if (net.link) net.link.close();
+  }
+  app.net = null;
+  app.state = null;
+  app.screen = 'setup';
+  app.setupMode = 'online';
+  app.modal = null;
+  app.joinError = message || '';
+  renderSetup();
+}
+
+function leaveRoom() {
+  if (isHost()) { closeRoom(); return; }
+  endClient('');
+  if (new URLSearchParams(window.location.search).has('join')) {
+    window.history.replaceState(null, '', window.location.pathname);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1211,6 +1963,18 @@ root.addEventListener('input', (ev) => {
   if (app.screen !== 'setup') return;
   const t = ev.target;
   if (t.classList.contains('pname')) app.config.players[Number(t.dataset.i)].name = t.value;
+  if (t.classList.contains('net-name')) {
+    prefs.name = t.value;
+    savePrefs();
+    root.querySelectorAll('.net-name').forEach((other) => { if (other !== t) other.value = t.value; });
+  }
+  if (t.classList.contains('join-code')) app.joinCode = t.value;
+});
+
+root.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Enter' || app.screen !== 'setup') return;
+  const card = ev.target.closest('.online-card');
+  if (card) card.querySelector('button.primary')?.click();
 });
 
 root.addEventListener('change', (ev) => {
@@ -1218,8 +1982,10 @@ root.addEventListener('change', (ev) => {
   const t = ev.target;
   if (t.classList.contains('seed')) {
     app.config.seed = t.value.trim().toUpperCase() || randomSeed();
+    broadcastLobby();
     renderSetup();
   }
+  if (t.classList.contains('pname')) broadcastLobby();
 });
 
 document.addEventListener('keydown', (ev) => {
@@ -1237,4 +2003,10 @@ document.addEventListener('keydown', (ev) => {
   if (ev.key === 'e' && s.step === 'main') root.querySelector('[data-action="end-turn"]')?.click();
 });
 
+// Invite links look like ?join=CODE.
+const joinParam = normaliseCode(new URLSearchParams(window.location.search).get('join'));
+if (joinParam) {
+  app.setupMode = 'online';
+  app.joinCode = joinParam;
+}
 renderSetup();
