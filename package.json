@@ -1,0 +1,11 @@
+{
+  "name": "hexhaven",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A browser board game of island settlement, trading and building.",
+  "type": "module",
+  "scripts": {
+    "start": "python3 -m http.server 8080",
+    "test": "node --test tests/*.test.js"
+  }
+}

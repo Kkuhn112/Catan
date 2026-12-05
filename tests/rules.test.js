@@ -1,0 +1,222 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { generateBoard } from '../js/board.js';
+import * as G from '../js/game.js';
+import { TERRAIN_COUNTS, NUMBER_TOKENS, RESOURCES } from '../js/constants.js';
+
+const players = (n = 4) => Array.from({ length: n }, (_, i) => ({ name: `P${i}`, color: 'vermilion', ai: false }));
+
+function hexAdj(board) {
+  const key = new Map(board.hexes.map((h) => [`${h.q},${h.r}`, h]));
+  const dirs = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
+  return (h) => dirs.map(([a, b]) => key.get(`${h.q + a},${h.r + b}`)).filter(Boolean);
+}
+
+function checkBoard(board) {
+  assert.equal(board.hexes.length, 19);
+  const counts = {};
+  for (const h of board.hexes) counts[h.terrain] = (counts[h.terrain] || 0) + 1;
+  assert.deepEqual(counts, { ...TERRAIN_COUNTS, ...counts });
+  for (const [t, n] of Object.entries(TERRAIN_COUNTS)) assert.equal(counts[t], n, t);
+  const nums = board.hexes.filter((h) => h.number).map((h) => h.number).sort((a, b) => a - b);
+  assert.deepEqual(nums, NUMBER_TOKENS.slice().sort((a, b) => a - b));
+  assert.equal(board.hexes.find((h) => h.terrain === 'desert').number, null);
+  const adj = hexAdj(board);
+  for (const h of board.hexes) {
+    if (h.number === 6 || h.number === 8) {
+      for (const n of adj(h)) assert.ok(n.number !== 6 && n.number !== 8, 'red numbers touch');
+    }
+  }
+  assert.equal(board.harbors.length, 9);
+  const harborVertices = board.harbors.flatMap((h) => board.edges[h.edge].v);
+  assert.equal(new Set(harborVertices).size, 18, 'harbors share a corner');
+  for (const h of board.harbors) assert.equal(board.edges[h.edge].hexes.length, 1, 'harbor not on coast');
+  // Vertices have at most 3 neighbours, edges join two vertices.
+  for (const v of board.vertices) assert.ok(v.adj.length >= 2 && v.adj.length <= 3);
+}
+
+test('classic board has the standard graph and components', () => {
+  const b = generateBoard({ shape: 'classic', layout: 'standard' });
+  assert.equal(b.vertices.length, 54);
+  assert.equal(b.edges.length, 72);
+  checkBoard(b);
+  const center = b.hexes.find((h) => h.q === 0 && h.r === 0);
+  assert.equal(center.terrain, 'desert');
+});
+
+test('shuffled and random-shape boards are valid and reproducible', () => {
+  for (let i = 0; i < 60; i++) {
+    const shape = i % 2 ? 'random' : 'classic';
+    const a = generateBoard({ shape, layout: 'random', seed: `T${i}` });
+    checkBoard(a);
+    const b = generateBoard({ shape, layout: 'random', seed: `T${i}` });
+    assert.deepEqual(a.hexes.map((h) => [h.q, h.r, h.terrain, h.number]), b.hexes.map((h) => [h.q, h.r, h.terrain, h.number]));
+  }
+});
+
+test('random shapes are connected and differ from the classic hexagon', () => {
+  let different = 0;
+  for (let i = 0; i < 30; i++) {
+    const b = generateBoard({ shape: 'random', seed: `R${i}` });
+    const adj = hexAdj(b);
+    const seen = new Set([b.hexes[0].id]);
+    const stack = [b.hexes[0]];
+    while (stack.length) for (const n of adj(stack.pop())) if (!seen.has(n.id)) { seen.add(n.id); stack.push(n); }
+    assert.equal(seen.size, 19, 'island is not connected');
+    if (b.vertices.length !== 54 || b.edges.length !== 72) different++;
+  }
+  assert.ok(different > 25);
+});
+
+test('setup follows snake order and the second settlement pays out', () => {
+  const s = G.createGame({ players: players(3), layout: 'standard' });
+  const order = [];
+  while (s.phase === 'setup') {
+    const pid = s.current;
+    order.push(pid);
+    const v = G.validSettlementSpots(s, pid, { setup: true })[0];
+    const before = G.handTotal(s.players[pid].resources);
+    G.placeSetupSettlement(s, pid, v);
+    const gained = G.handTotal(s.players[pid].resources) - before;
+    const productive = s.board.vertices[v].hexes.filter((h) => s.board.hexes[h].terrain !== 'desert').length;
+    assert.equal(gained, order.length > 3 ? productive : 0);
+    G.placeSetupRoad(s, pid, G.validRoadSpots(s, pid, { fromVertex: v })[0]);
+  }
+  assert.deepEqual(order, [0, 1, 2, 2, 1, 0]);
+  assert.equal(s.step, 'preroll');
+  assert.equal(s.current, 0);
+});
+
+test('distance rule and road connection are enforced', () => {
+  const s = G.createGame({ players: players(2), layout: 'standard' });
+  const v = 10;
+  G.placeSetupSettlement(s, 0, v);
+  const neighbour = s.board.vertices[v].adj[0];
+  assert.equal(G.canPlaceSettlement(s, 1, neighbour, { setup: true }), false);
+  const far = s.board.edges.find((e) => !e.v.includes(v)).id;
+  assert.throws(() => G.placeSetupRoad(s, 0, far), G.RuleError);
+});
+
+function playState(n = 2) {
+  const s = G.createGame({ players: players(n), layout: 'standard' });
+  s.phase = 'play';
+  s.step = 'main';
+  s.current = 0;
+  return s;
+}
+
+function give(s, pid, hand) {
+  for (const [r, k] of Object.entries(hand)) {
+    s.players[pid].resources[r] += k;
+    s.bank[r] -= k;
+  }
+}
+
+test('longest road is awarded at 5 and lost when an opponent cuts it', () => {
+  const s = playState();
+  const hex = s.board.hexes.find((h) => h.q === 0 && h.r === 0);
+  const ring = hex.edges; // six edges around one hex form a loop
+  s.buildings[s.board.edges[ring[0]].v[0]] = { player: 0, type: 'settlement' };
+  for (let i = 0; i < 4; i++) s.roads[ring[i]] = 0;
+  give(s, 0, { lumber: 1, brick: 1 });
+  G.buildRoad(s, 0, ring[4]);
+  assert.equal(G.longestRoadLength(s, 0), 5);
+  assert.equal(s.longestRoad, 0);
+  assert.equal(G.victoryPoints(s, 0), 3);
+
+  // Opponent settles in the middle of the road.
+  const shared = s.board.edges[ring[1]].v.find((x) => s.board.edges[ring[2]].v.includes(x));
+  s.buildings[shared] = { player: 1, type: 'settlement' };
+  G.updateLongestRoad(s);
+  assert.ok(G.longestRoadLength(s, 0) < 5);
+  assert.equal(s.longestRoad, null);
+});
+
+test('rolling 7 makes big hands discard half, then the bandit moves', () => {
+  const s = playState(3);
+  s.step = 'preroll';
+  give(s, 1, { lumber: 3, brick: 3, ore: 3 }); // 9 cards -> discard 4
+  give(s, 2, { grain: 7 }); // exactly 7 -> safe
+  G.rollDice(s, 0, [3, 4]);
+  assert.equal(s.step, 'discard');
+  assert.deepEqual(s.discards, { 1: 4 });
+  assert.throws(() => G.discard(s, 1, { lumber: 3 }), G.RuleError);
+  G.discard(s, 1, { lumber: 3, ore: 1 });
+  assert.equal(G.handTotal(s.players[1].resources), 5);
+  assert.equal(s.step, 'robber');
+  assert.throws(() => G.moveRobber(s, 0, s.robber), G.RuleError);
+  const target = s.board.hexes.find((h) => h.id !== s.robber).id;
+  G.moveRobber(s, 0, target);
+  assert.ok(['main', 'steal'].includes(s.step));
+});
+
+test('the bank pays no one when it cannot cover several players', () => {
+  const s = playState(2);
+  s.step = 'preroll';
+  const hex = s.board.hexes.find((h) => h.number === 8 && h.id !== s.robber);
+  const r = G.terrainResource(hex.terrain);
+  s.buildings[hex.vertices[0]] = { player: 0, type: 'city' };
+  s.buildings[hex.vertices[3]] = { player: 1, type: 'settlement' };
+  // Leave just 2 in the bank: demand is 3 from two players.
+  const extra = s.bank[r] - 2;
+  s.bank[r] = 2;
+  s.players[0].resources[r] = 0;
+  s.players[1].resources[r] = extra; // keep totals consistent
+  G.rollDice(s, 0, [4, 4]);
+  assert.equal(s.players[0].resources[r], 0);
+  assert.equal(s.bank[r], 2);
+});
+
+test('development cards cannot be played the turn they are bought', () => {
+  const s = playState(2);
+  s.deck.push('knight');
+  give(s, 0, { wool: 1, grain: 1, ore: 1 });
+  G.buyDevCard(s, 0);
+  assert.throws(() => G.playKnight(s, 0), G.RuleError);
+  G.endTurn(s, 0);
+  s.step = 'main';
+  G.endTurn(s, 1);
+  G.playKnight(s, 0);
+  assert.equal(s.step, 'robber');
+  assert.equal(s.players[0].knights, 1);
+});
+
+test('harbors improve bank trade ratios', () => {
+  const s = playState(2);
+  const harbor = s.board.harbors.find((h) => h.type !== 'any');
+  const v = s.board.edges[harbor.edge].v[0];
+  s.buildings[v] = { player: 0, type: 'settlement' };
+  const ratios = G.tradeRatios(s, 0);
+  assert.equal(ratios[harbor.type], 2);
+  for (const r of RESOURCES) if (r !== harbor.type) assert.equal(ratios[r], 4);
+  give(s, 0, { [harbor.type]: 2 });
+  const get = RESOURCES.find((r) => r !== harbor.type);
+  G.bankTrade(s, 0, harbor.type, get);
+  assert.equal(s.players[0].resources[get], 1);
+});
+
+test('monopoly and year of plenty', () => {
+  const s = playState(3);
+  s.players[0].dev.push({ type: 'monopoly', turn: 0 }, { type: 'yearOfPlenty', turn: 0 });
+  give(s, 1, { wool: 2 });
+  give(s, 2, { wool: 3 });
+  G.playMonopoly(s, 0, 'wool');
+  assert.equal(s.players[0].resources.wool, 5);
+  assert.throws(() => G.playYearOfPlenty(s, 0, 'ore', 'ore'), G.RuleError); // one card per turn
+});
+
+test('reaching the target on your turn wins', () => {
+  const s = playState(2);
+  s.players[0].dev.push(...Array.from({ length: 5 }, () => ({ type: 'victory', turn: 0 })));
+  for (let i = 0; i < 4; i++) {
+    const v = G.validSettlementSpots(s, 0, { setup: true })[0];
+    s.buildings[v] = { player: 0, type: 'settlement' };
+  }
+  const v = G.validSettlementSpots(s, 0, { setup: true })[0];
+  const e = s.board.vertices[v].edges[0];
+  s.roads[e] = 0;
+  give(s, 0, { lumber: 1, brick: 1, wool: 1, grain: 1 });
+  G.buildSettlement(s, 0, v);
+  assert.equal(s.phase, 'over');
+  assert.equal(s.winner, 0);
+});
