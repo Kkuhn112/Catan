@@ -1,6 +1,6 @@
 # Hexhaven
 
-A browser board game of island settlement, trading and building for 2–4 players. Play against computer opponents, pass one device around for hot-seat play, or mix both.
+A browser board game of island settlement, trading and building for 2–4 players. Play online with friends on their own devices, against computer opponents, or pass one device around. You can mix all three.
 
 ![Hexhaven game screen](assets/screenshot.jpg)
 
@@ -11,11 +11,24 @@ A browser board game of island settlement, trading and building for 2–4 player
 - **Complete rules:** snake-order setup, dice production, the bandit on a 7 (discarding half above 7 cards, then moving the bandit and stealing), roads, settlements and cities with the distance rule, piece limits (15 / 5 / 4), a 19-card bank with shortage rules, 4:1 bank trades, 3:1 and 2:1 harbors, player-to-player trading, all five development cards, Longest Road and Largest Army, and victory at 10 points on your own turn.
 - **Maps:** the classic hexagonal island or a randomly grown island shape. Tiles and numbers can use the standard layout or be shuffled. Shuffled maps never put the 6s and 8s next to each other, and every map comes from a seed you can share to replay it.
 - **Computer opponents** that plan settlement spots, build toward them, trade with the bank, harbors and each other, play development cards and target the leader with the bandit.
-- **Hot-seat play:** with several humans, a handoff screen hides each hand until its owner takes the device, including for discards on someone else's turn.
+- **Online multiplayer:** one player hosts a room and shares a five-letter code or an invite link. Friends join from their own computer or phone, and empty seats can go to computer players. See [Online play](#online-play).
+- **Hot-seat play:** with several humans on one device, a handoff screen hides each hand until its owner takes the device, including for discards on someone else's turn.
 - **Autosave:** the game is saved in the browser after every move, so you can close the tab and resume.
 - Runs from static files. No build step, server or dependencies.
 
 Keyboard: <kbd>R</kbd> roll · <kbd>E</kbd> end turn · <kbd>Esc</kbd> cancel.
+
+## Online play
+
+1. The host opens the game, chooses **Online → Create room**, sets the map, and sends friends the room code or the **Copy invite link** link.
+2. Friends open the link (or choose **Online → Join a game** and type the code), enter a name, and appear in the host's lobby.
+3. The host can add computer players to empty seats and starts the game when everyone is in.
+
+How it works: browsers connect directly to each other over WebRTC using [PeerJS](https://peerjs.com). The free public PeerJS service only introduces the browsers to each other; it can also relay traffic when a strict firewall blocks a direct connection. The host's browser runs the game and checks every move against the rules. Each player's browser only receives its own hand and development cards. Opponents' cards and the deck order never leave the host.
+
+- **The host should keep the tab open.** If the host reloads, the room reopens with the same code and players reconnect automatically.
+- **Players who drop out** can open the invite link again on the same device to get their seat back. They can also rejoin from another device by using the same name. Meanwhile, the host can let a computer play for them.
+- Online play needs internet access to `0.peerjs.com`. Some corporate networks and VPNs block WebRTC entirely.
 
 ## Publishing on GitHub Pages
 
@@ -38,7 +51,9 @@ python3 -m http.server 8080
 npm test
 ```
 
-The tests use Node's built-in test runner (Node 18+). They check board generation (tile and number counts, harbor placement, 6/8 spacing, connected islands, reproducible seeds), the individual rules, and hundreds of complete computer-vs-computer games for rule violations and resource conservation.
+The tests use Node's built-in test runner (Node 18+). They check board generation (tile and number counts, harbor placement, 6/8 spacing, connected islands, reproducible seeds), the individual rules, trade offers, what each online player is allowed to see, and dozens of complete computer-vs-computer games for rule violations and resource conservation.
+
+To try online play without internet access, run a local PeerJS server (`npx peer --port 9000`) and open the game with `?broker=localhost:9000` in every window. Only `localhost` and `127.0.0.1` are accepted for this option.
 
 ## Project layout
 
@@ -52,7 +67,9 @@ The tests use Node's built-in test runner (Node 18+). They check board generatio
 | `js/ai.js` | Computer players |
 | `js/render.js` | SVG board renderer |
 | `js/icons.js` | Resource and UI icons |
-| `js/main.js` | Screens, dialogs, input and turn flow |
+| `js/main.js` | Screens, dialogs, input, turn flow and the online host/client protocol |
+| `js/net.js` | Peer-to-peer connections (rooms, joining, reconnecting) |
+| `js/vendor/peerjs.min.js` | PeerJS 1.5.4 (MIT), bundled so the game needs no CDN |
 | `tests/` | Rule and simulation tests |
 
 Hexhaven is an original implementation of the hex-tile settle-and-trade genre. All artwork and code in this repository were made for it.

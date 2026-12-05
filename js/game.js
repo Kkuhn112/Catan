@@ -343,6 +343,7 @@ export function rollDice(state, pid, dice = null, rng = mathRng) {
   const d = dice || [1 + rng.int(6), 1 + rng.int(6)];
   const total = d[0] + d[1];
   state.dice = d;
+  state.rollId = (state.rollId || 0) + 1;
   state.lastProduction = null;
   log(state, `${state.players[pid].name} rolls ${total}.`, pid, 'roll');
   if (total === 7) {
@@ -641,6 +642,81 @@ export function playerTrade(state, pid, partnerId, give, get) {
   log(state, `${p.name} trades ${formatHand(give)} to ${q.name} for ${formatHand(get)}.`, pid, 'trade');
 }
 
+// Offers between players. The current player proposes; every other player
+// answers; the proposer then completes the trade with one who accepted.
+
+function cleanHand(hand) {
+  return Object.fromEntries(RESOURCES.map((r) => [r, Math.max(0, Math.floor(Number(hand && hand[r]) || 0))]));
+}
+
+export function proposeTrade(state, pid, give, get) {
+  requireTurn(state, pid, ['main']);
+  const g = cleanHand(give);
+  const w = cleanHand(get);
+  if (!handTotal(g) || !handTotal(w)) fail('Both sides of a trade must include at least one card.');
+  const p = state.players[pid];
+  for (const r of RESOURCES) {
+    if (g[r] && w[r]) fail('You cannot give and receive the same resource.');
+    if (g[r] > p.resources[r]) fail('You do not have those cards.');
+  }
+  const responses = {};
+  for (const o of state.players) if (o.id !== pid) responses[o.id] = 'pending';
+  state.offerSeq = (state.offerSeq || 0) + 1;
+  state.offer = { id: state.offerSeq, from: pid, give: g, get: w, responses };
+  log(state, `${p.name} offers ${formatHand(g)} for ${formatHand(w)}.`, pid, 'trade');
+}
+
+export function respondTrade(state, pid, accept) {
+  const offer = state.offer;
+  if (state.phase !== 'play' || !offer) fail('That offer is no longer open.');
+  if (pid === offer.from || !(pid in offer.responses)) fail('You cannot answer your own offer.');
+  if (accept) {
+    const p = state.players[pid];
+    if (RESOURCES.some((r) => offer.get[r] > p.resources[r])) fail('You do not have the cards they asked for.');
+  }
+  offer.responses[pid] = accept ? 'accept' : 'decline';
+}
+
+export function acceptTrade(state, pid, partnerId) {
+  requireTurn(state, pid, ['main']);
+  const offer = state.offer;
+  if (!offer || offer.from !== pid) fail('There is no open offer.');
+  if (offer.responses[partnerId] !== 'accept') fail('That player has not accepted.');
+  playerTrade(state, pid, partnerId, offer.give, offer.get);
+  state.offer = null;
+}
+
+export function cancelTrade(state, pid) {
+  if (state.offer && state.offer.from === pid) state.offer = null;
+}
+
+/**
+ * A copy of the state safe to send to one player over the network: other
+ * players' cards and the deck order are hidden.
+ */
+export function redactFor(state, seat) {
+  const copy = JSON.parse(JSON.stringify(state));
+  if (state.phase !== 'over') {
+    copy.deck = copy.deck.map(() => 'hidden');
+    for (const p of copy.players) {
+      delete p.clientId;
+      if (p.id === seat) continue;
+      p.handCount = handTotal(p.resources);
+      p.resources = emptyHand();
+      p.dev = p.dev.map((c) => ({ type: 'hidden', turn: c.turn }));
+    }
+    if (copy.lastSteal && copy.lastSteal.thief !== seat && copy.lastSteal.victim !== seat) copy.lastSteal.resource = null;
+  } else {
+    for (const p of copy.players) delete p.clientId;
+  }
+  return copy;
+}
+
+/** Number of resource cards a player holds, also on a redacted state. */
+export function cardCount(player) {
+  return player.handCount !== undefined ? player.handCount : handTotal(player.resources);
+}
+
 /** Give up any remaining free roads from Road Building. */
 export function skipFreeRoads(state, pid) {
   requireTurn(state, pid, ['roadBuilding']);
@@ -660,6 +736,7 @@ export function endTurn(state, pid) {
   state.devPlayed = false;
   state.dice = null;
   state.lastProduction = null;
+  state.offer = null;
   checkWinner(state);
 }
 
