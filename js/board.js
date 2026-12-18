@@ -2,7 +2,7 @@
 // vertex/edge graph that the rules engine works on.
 
 import { createRng } from './rng.js';
-import { TERRAIN_COUNTS, NUMBER_TOKENS, HARBOR_TYPES, PIPS } from './constants.js';
+import { PIPS, boardSpec } from './constants.js';
 
 export const SQRT3 = Math.sqrt(3);
 const DIRS = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
@@ -31,8 +31,17 @@ export function neighbors(q, r) {
 // ---------------------------------------------------------------------------
 // Shapes
 
-export function classicShape() {
+export function classicShape(size = 'standard') {
   const cells = [];
+  if (size === 'large') {
+    // Rows of 3-4-5-6-5-4-3: a hexagon stretched by one tile across.
+    for (let r = -3; r <= 3; r++) {
+      const lo = Math.max(-3, -3 - r);
+      const hi = Math.min(3, 3 - r) - 1;
+      for (let q = lo; q <= hi; q++) cells.push([q, r]);
+    }
+    return cells;
+  }
   for (let r = -2; r <= 2; r++) {
     for (let q = -2; q <= 2; q++) {
       if (Math.abs(q + r) <= 2) cells.push([q, r]);
@@ -72,7 +81,7 @@ function hasEnclosedWater(set) {
 
 // Grows an island one hex at a time. Cells touching more of the existing
 // island are favoured, which keeps coastlines believable instead of stringy.
-export function randomShape(rng, count = 19) {
+export function randomShape(rng, count = 19, size = 'standard') {
   for (let attempt = 0; attempt < 500; attempt++) {
     const set = new Set([cellKey(0, 0)]);
     const cells = [[0, 0]];
@@ -104,7 +113,7 @@ export function randomShape(rng, count = 19) {
     }
     if (hasEnclosedWater(set)) continue;
     // Reject shapes that are nearly identical to the classic hexagon.
-    const classic = new Set(classicShape().map(([q, r]) => cellKey(q, r)));
+    const classic = new Set(classicShape(size).map(([q, r]) => cellKey(q, r)));
     const cq = cells.reduce((s, c) => s + c[0], 0) / count;
     const cr = cells.reduce((s, c) => s + c[1], 0) / count;
     const oq = Math.round(cq), or = Math.round(cr);
@@ -113,7 +122,7 @@ export function randomShape(rng, count = 19) {
     if (overlap >= count - 1) continue;
     return shifted;
   }
-  return classicShape();
+  return classicShape(size);
 }
 
 // ---------------------------------------------------------------------------
@@ -202,17 +211,20 @@ function hexAdjacency(hexes) {
   );
 }
 
-function assignTerrain(hexes, adj, rng, desertCenter) {
+// `fixed` lists hex indices that must hold the barren tiles (deserts, or
+// lakes in lakes mode); otherwise they land wherever the shuffle puts them.
+function assignTerrain(hexes, adj, rng, counts, fixed) {
   const pool = [];
-  for (const [t, n] of Object.entries(TERRAIN_COUNTS)) for (let i = 0; i < n; i++) pool.push(t);
+  for (const [t, n] of Object.entries(counts)) for (let i = 0; i < n; i++) pool.push(t);
   let best = null;
   let bestScore = Infinity;
   for (let attempt = 0; attempt < 60; attempt++) {
     const tiles = rng.shuffle(pool.slice());
-    if (desertCenter) {
-      const center = hexes.findIndex((h) => h.q === 0 && h.r === 0);
-      const d = tiles.indexOf('desert');
-      [tiles[d], tiles[center]] = [tiles[center], tiles[d]];
+    if (fixed) {
+      for (const spot of fixed) {
+        const d = tiles.findIndex((t, i) => t === 'desert' && !fixed.includes(i));
+        if (d >= 0 && tiles[spot] !== 'desert') [tiles[d], tiles[spot]] = [tiles[spot], tiles[d]];
+      }
     }
     // Penalise clumps of the same terrain so resources are spread out.
     let score = 0;
@@ -228,11 +240,25 @@ function assignTerrain(hexes, adj, rng, desertCenter) {
   hexes.forEach((h, i) => { h.terrain = best[i]; });
 }
 
-function assignNumbers(hexes, adj, rng) {
-  const productive = hexes.filter((h) => h.terrain !== 'desert');
+// Inland spots for lakes: hexes with land on every side, spread apart.
+function lakeSpots(hexes, adj, rng, count) {
+  const inland = hexes.filter((h) => adj[h.id].length === 6).map((h) => h.id);
+  const pool = inland.length >= count ? inland
+    : hexes.map((h) => h.id).sort((a, b) => adj[b].length - adj[a].length).slice(0, Math.max(count, 3));
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const picks = rng.shuffle(pool.slice()).slice(0, count);
+    if (picks.every((a) => picks.every((b) => a === b || !adj[a].includes(b)))) return picks;
+  }
+  return rng.shuffle(pool.slice()).slice(0, count);
+}
+
+const barren = (h) => h.terrain === 'desert' || h.terrain === 'lake';
+
+function assignNumbers(hexes, adj, rng, spec) {
+  const productive = hexes.filter((h) => !barren(h));
   let fallback = null;
   for (let attempt = 0; attempt < 2000; attempt++) {
-    const nums = rng.shuffle(NUMBER_TOKENS.slice());
+    const nums = rng.shuffle(spec.numbers.slice());
     const assign = new Map(productive.map((h, i) => [h.id, nums[i]]));
     let ok = true;
     let sameNeighbors = false;
@@ -252,36 +278,59 @@ function assignNumbers(hexes, adj, rng) {
     // Also avoid one terrain type hogging the best numbers.
     const byTerrain = {};
     for (const h of productive) byTerrain[h.terrain] = (byTerrain[h.terrain] || 0) + PIPS[assign.get(h.id)];
-    const perTile = Object.entries(byTerrain).map(([t, p]) => p / TERRAIN_COUNTS[t]);
+    const perTile = Object.entries(byTerrain).map(([t, p]) => p / spec.terrain[t]);
     const spread = Math.max(...perTile) - Math.min(...perTile);
     if (sameNeighbors || spread > 1.6) continue;
     fallback = assign;
     break;
   }
-  for (const h of hexes) h.number = h.terrain === 'desert' ? null : fallback.get(h.id);
+  for (const h of hexes) h.number = barren(h) ? null : fallback.get(h.id);
 }
 
-function assignHarbors(board, rng, shuffleTypes) {
+const STANDARD_HARBORS = {
+  standard: ['any', 'grain', 'ore', 'any', 'wool', 'any', 'any', 'brick', 'lumber'],
+  large: ['any', 'grain', 'ore', 'any', 'wool', 'any', 'wool', 'any', 'brick', 'any', 'lumber'],
+};
+
+function assignHarbors(board, rng, shuffleTypes, spec, size) {
   const coast = coastline(board);
-  const types = HARBOR_TYPES.slice();
-  if (shuffleTypes) rng.shuffle(types);
-  else {
-    // A fixed, evenly mixed order for the standard map.
-    types.splice(0, types.length, 'any', 'grain', 'ore', 'any', 'wool', 'any', 'any', 'brick', 'lumber');
-  }
+  // A fixed, evenly mixed order for the standard layout.
+  const types = shuffleTypes ? rng.shuffle(spec.harbors.slice()) : STANDARD_HARBORS[size].slice();
   const count = types.length;
   const step = coast.length / count;
   const offset = shuffleTypes ? rng.next() * step : 0.5;
   const harbors = [];
   const used = new Set();
+  // Where the harbor badge is drawn: just off the coast, away from its hex.
+  const badge = (e) => {
+    const hex = board.hexes[e.hexes[0]];
+    const a = board.vertices[e.v[0]], b = board.vertices[e.v[1]];
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    const len = Math.hypot(mx - hex.x, my - hex.y);
+    return { x: mx + ((mx - hex.x) / len) * 0.7, y: my + ((my - hex.y) / len) * 0.7 };
+  };
+  const badges = [];
+  // In a notch of a jagged coast a badge can land on other land or on
+  // another badge; skip those spots.
+  const clear = (e) => {
+    const p = badge(e);
+    if (badges.some((q) => Math.hypot(p.x - q.x, p.y - q.y) < 0.62)) return false;
+    return board.hexes.every((h) => Math.hypot(p.x - h.x, p.y - h.y) > 1.08);
+  };
   for (let i = 0; i < count; i++) {
     let idx = Math.floor(offset + i * step) % coast.length;
-    // Never let two harbors share a corner.
+    // Never let two harbors share a corner; prefer spots with room for the badge.
+    let fallback = null;
     for (let tries = 0; tries < coast.length; tries++) {
       const e = board.edges[coast[idx]];
-      if (!used.has(e.v[0]) && !used.has(e.v[1])) break;
+      if (!used.has(e.v[0]) && !used.has(e.v[1])) {
+        if (clear(e)) { fallback = null; break; }
+        if (fallback === null) fallback = idx;
+      }
       idx = (idx + 1) % coast.length;
     }
+    if (fallback !== null) idx = fallback;
+    badges.push(badge(board.edges[coast[idx]]));
     const edge = board.edges[coast[idx]];
     used.add(edge.v[0]);
     used.add(edge.v[1]);
@@ -306,6 +355,21 @@ function assignHarbors(board, rng, shuffleTypes) {
   return harbors;
 }
 
+// Every corner on a lake shore has a small dock: a 3:1 trade, like a
+// generic harbor, unless a sea harbor there already does better.
+function lakeDocks(board) {
+  const docks = [];
+  for (const h of board.hexes) {
+    if (h.terrain !== 'lake') continue;
+    for (const v of h.vertices) {
+      if (!board.vertices[v].harbor) board.vertices[v].harbor = 'any';
+      board.vertices[v].lakeside = true;
+    }
+    docks.push(h.id);
+  }
+  return docks;
+}
+
 function waterRing(hexes) {
   const land = new Set(hexes.map((h) => cellKey(h.q, h.r)));
   const water = new Map();
@@ -319,24 +383,44 @@ function waterRing(hexes) {
 }
 
 /**
- * @param {{shape?: 'classic'|'random', layout?: 'standard'|'random', seed?: string}} opts
+ * @param {object} opts
+ * @param {'classic'|'random'} [opts.shape]
+ * @param {'standard'|'random'} [opts.layout]
+ * @param {string} [opts.seed]
+ * @param {'standard'|'large'} [opts.size] large seats five or six players
+ * @param {boolean} [opts.lakes] turn the deserts into inland lakes
  */
 export function generateBoard(opts = {}) {
   const shape = opts.shape === 'random' ? 'random' : 'classic';
   const layout = shape === 'classic' && opts.layout === 'standard' ? 'standard' : 'random';
+  const size = opts.size === 'large' ? 'large' : 'standard';
+  const lakes = !!opts.lakes;
+  const spec = boardSpec(size);
   const seed = layout === 'standard' ? STANDARD_SEED : String(opts.seed || 'HEXHAVEN');
-  const rng = createRng(`${shape}:${seed}`);
+  const rng = createRng(`${shape}:${seed}${size === 'large' ? ':large' : ''}${lakes ? ':lakes' : ''}`);
 
-  const cells = shape === 'classic' ? classicShape() : randomShape(rng, 19);
+  const cells = shape === 'classic' ? classicShape(size) : randomShape(rng, spec.tiles, size);
   const board = buildGraph(cells);
   const adj = hexAdjacency(board.hexes);
-  assignTerrain(board.hexes, adj, rng, layout === 'standard');
-  assignNumbers(board.hexes, adj, rng);
-  board.harbors = assignHarbors(board, rng, layout !== 'standard');
+  let fixed = null;
+  if (layout === 'standard') {
+    // The middle of the island: one tile, or the two central tiles of the large map.
+    const centre = size === 'large' ? [[-1, 0], [0, 0]] : [[0, 0]];
+    fixed = centre.map(([q, r]) => board.hexes.findIndex((h) => h.q === q && h.r === r));
+  } else if (lakes) {
+    fixed = lakeSpots(board.hexes, adj, rng, spec.terrain.desert);
+  }
+  assignTerrain(board.hexes, adj, rng, spec.terrain, fixed);
+  if (lakes) for (const h of board.hexes) if (h.terrain === 'desert') h.terrain = 'lake';
+  assignNumbers(board.hexes, adj, rng, spec);
+  board.harbors = assignHarbors(board, rng, layout !== 'standard', spec, size);
+  board.lakes = lakeDocks(board);
   board.water = waterRing(board.hexes);
   board.hexAdj = adj;
   board.shape = shape;
   board.layout = layout;
+  board.size = size;
+  board.lakeMode = lakes;
   board.seed = layout === 'standard' ? null : seed;
   return board;
 }

@@ -13,6 +13,7 @@ const TERRAIN_FILL = {
   fields: ['#e4bf55', '#cf9f35'],
   mountains: ['#8f939c', '#6b6f79'],
   desert: ['#e3cf9f', '#cdb47e'],
+  lake: ['#6db4bf', '#3e8695'],
 };
 
 const pts = (arr) => arr.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
@@ -111,6 +112,26 @@ function terrainArt(hex) {
         <path d="M-60 26c18-12 34-12 52 0"/><path d="M-10 52c16-10 30-10 46 0"/><path d="M8-46c18-10 32-10 48 0"/>
         <path d="M-56-20c14-8 26-8 40 0"/></g>`);
       break;
+    case 'lake': {
+      // Ripples, reeds along the shore, and a jetty at every corner: the
+      // corners of a lake are docks that trade 3:1.
+      out.push(`<g fill="none" stroke="#e6f6f5" stroke-opacity=".5" stroke-width="2.4" stroke-linecap="round">
+        <path d="M-34-22q8-6 16 0t16 0"/><path d="M6 6q8-6 16 0t16 0"/><path d="M-40 28q7-5 14 0t14 0"/></g>`);
+      for (const [x, y] of [[-58, -12], [52, 30], [-22, 62], [30, -58]]) {
+        out.push(`<g transform="translate(${x} ${y})" stroke="#4f6b3a" stroke-width="2.2" stroke-linecap="round">
+          <path d="M0 6V-8M4 6V-5M-4 6V-4"/><path d="M0-8v-5" stroke="#7a5a33" stroke-width="3.4"/></g>`);
+      }
+      for (let i = 0; i < 6; i++) {
+        const a = (Math.PI / 180) * (60 * i - 30);
+        const x = Math.cos(a) * 74, y = Math.sin(a) * 74;
+        out.push(`<g transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${60 * i - 30 + 90})">
+          <rect x="-4.5" y="-2" width="9" height="17" rx="1.5" fill="#b58a55" stroke="#6b4b28" stroke-width="1.6"/>
+          <path d="M-4.5 4h9M-4.5 9.5h9" stroke="#6b4b28" stroke-width="1"/></g>`);
+      }
+      out.push(`<g transform="translate(0 44)"><rect x="-19" y="-11" width="38" height="20" rx="10" fill="#f4ecda" stroke="#1e4f5c" stroke-opacity=".35"/>
+        <text y="4" text-anchor="middle" class="lake-dock">3:1</text></g>`);
+      break;
+    }
     default:
       break;
   }
@@ -247,7 +268,7 @@ export function renderBoard(board, state = null, opts = {}) {
   parts.push(`<g filter="url(#soft)">${board.hexes.map((h) =>
     `<polygon transform="translate(${h.x * S} ${h.y * S})" points="${hexPoints(1.1)}" fill="#e8d7ae" stroke="#e8d7ae" stroke-width="10" stroke-linejoin="round"/>`).join('')}</g>`);
 
-  const robber = state ? state.robber : board.hexes.find((h) => h.terrain === 'desert').id;
+  const robber = state ? state.robber : board.hexes.find((h) => h.terrain === 'desert' || h.terrain === 'lake').id;
   const prodHexes = new Set(production ? production.hexes : []);
 
   for (const h of board.hexes) {

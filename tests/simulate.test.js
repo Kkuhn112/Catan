@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createGame, victoryPoints, pendingActors, handTotal } from '../js/game.js';
 import { act } from '../js/ai.js';
-import { RESOURCES, BANK_SIZE } from '../js/constants.js';
+import { RESOURCES, boardSpec } from '../js/constants.js';
 
 function playOut(config, maxActions = 20000) {
   const state = createGame(config);
@@ -15,10 +15,10 @@ function playOut(config, maxActions = 20000) {
     actions++;
     if (state.turn !== lastTurn) { lastTurn = state.turn; turnActions = 0; }
     assert.ok(++turnActions < 60, 'AI looped within a turn');
-    // Conservation: bank + hands always equals 19 of each resource.
+    // Conservation: bank + hands always equals the bank size of each resource.
     for (const r of RESOURCES) {
       const total = state.bank[r] + state.players.reduce((s, p) => s + p.resources[r], 0);
-      assert.equal(total, BANK_SIZE, `resource ${r} not conserved`);
+      assert.equal(total, boardSpec(state.config.size).bank, `resource ${r} not conserved`);
       for (const p of state.players) assert.ok(p.resources[r] >= 0);
     }
   }
@@ -39,4 +39,19 @@ test('four computer players finish games on both map types', () => {
     }
   }
   assert.ok(finished >= 38, `only ${finished}/40 games finished`);
+});
+
+test('five and six computer players finish games on the large island, with lakes', () => {
+  let finished = 0;
+  for (let i = 0; i < 16; i++) {
+    const n = 5 + (i % 2);
+    const players = Array.from({ length: n }, (_, k) => ({ name: `P${k}`, color: 'x', ai: true }));
+    const state = playOut({ players, size: 'large', lakes: i % 4 < 2, shape: i % 3 ? 'classic' : 'random', layout: 'random', seed: `BIG${i}` }, 40000);
+    if (state.phase === 'over') {
+      finished++;
+      assert.ok(victoryPoints(state, state.winner) >= 10);
+      assert.equal(state.winner, state.current, 'won outside their own turn');
+    }
+  }
+  assert.ok(finished >= 15, `only ${finished}/16 games finished`);
 });
