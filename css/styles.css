@@ -71,6 +71,7 @@ kbd {
 .btn.subtle { background: transparent; border-style: dashed; color: var(--ink-2); }
 .btn.ghost-light { background: transparent; border-color: rgba(255, 255, 255, 0.18); color: #eef3f2; }
 .btn.ghost-light:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.3); }
+.btn.icon-only { padding-left: 10px; padding-right: 10px; }
 .btn.lg { height: 44px; padding: 0 20px; font-size: 15px; }
 .btn.small { height: 28px; padding: 0 10px; font-size: 12.5px; }
 .btn kbd { margin-left: 2px; }
@@ -179,6 +180,19 @@ input:disabled { background: var(--paper-2); color: var(--ink-3); }
 }
 .status-player { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; white-space: nowrap; }
 .status-step { color: #c3d2d1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.timer {
+  --ring: #9fd8c9;
+  display: inline-flex; align-items: center; gap: 6px; flex: none;
+  padding: 3px 10px 3px 8px; margin-left: 2px; border-radius: 999px;
+  font-family: var(--font-mono); font-size: 13px; color: #eef3f2;
+  background:
+    linear-gradient(rgba(8, 28, 35, 0.9), rgba(8, 28, 35, 0.9)) padding-box,
+    conic-gradient(var(--ring) calc(var(--frac) * 360deg), rgba(255, 255, 255, 0.14) 0) border-box;
+  border: 2px solid transparent;
+}
+.timer b { font-weight: 500; font-variant-numeric: tabular-nums; }
+.timer.low { --ring: #ff7a62; color: #ffd9d1; animation: timer-pulse 1s ease-in-out infinite; }
+@keyframes timer-pulse { 50% { transform: scale(1.06); } }
 .pdot { width: 10px; height: 10px; border-radius: 50%; background: var(--pc); flex: none; box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.25); display: inline-block; }
 .pdot.none { background: transparent; box-shadow: inset 0 0 0 1.5px var(--line); }
 
@@ -247,6 +261,21 @@ input:disabled { background: var(--paper-2); color: var(--ink-3); }
 .hex-target:hover { fill: rgba(20, 22, 26, 0.28); stroke: #fff; stroke-dasharray: none; }
 @keyframes pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.18); } }
 @keyframes dash { to { stroke-dashoffset: -14; } }
+
+/* Newly placed pieces. --age is a negative delay, so a re-render mid-way
+   carries on from the same point instead of restarting. */
+.road.fresh line { stroke-dasharray: 1 1; animation: road-draw 0.5s cubic-bezier(.3, .7, .4, 1) var(--age, 0ms) both; }
+@keyframes road-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+.building.fresh { transform-box: fill-box; transform-origin: 50% 100%; animation: piece-drop 0.62s cubic-bezier(.3, .6, .4, 1) var(--age, 0ms) both; }
+@keyframes piece-drop {
+  0% { transform: translateY(-34px) scale(0.92); opacity: 0; }
+  45% { transform: translateY(0) scale(1.08, 0.88); opacity: 1; }
+  65% { transform: translateY(-4px) scale(0.97, 1.04); }
+  82% { transform: translateY(0) scale(1.02, 0.98); }
+  100% { transform: none; }
+}
+.dust { fill: none; stroke: #fff6dc; stroke-width: 2.5; opacity: 0; transform-box: fill-box; transform-origin: center; animation: dust 0.7s ease-out calc(var(--age, 0ms) + 0.26s) both; }
+@keyframes dust { 0% { transform: scale(0.5); opacity: 0.9; } 100% { transform: scale(1.6); opacity: 0; } }
 
 /* Side */
 .side { grid-area: side; display: flex; flex-direction: column; gap: 10px; min-height: 0; }

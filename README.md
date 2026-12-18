@@ -13,6 +13,8 @@ A browser board game of island settlement, trading and building for 2–4 player
 - **Computer opponents** that plan settlement spots, build toward them, trade with the bank, harbors and each other, play development cards and target the leader with the bandit.
 - **Online multiplayer:** one player hosts a room and shares a five-letter code or an invite link. Friends join from their own computer or phone, and empty seats can go to computer players. See [Online play](#online-play).
 - **Hot-seat play:** with several humans on one device, a handoff screen hides each hand until its owner takes the device, including for discards on someone else's turn.
+- **Turn timer (optional):** 60 seconds, 90 seconds or 2 minutes a turn. When time runs out, the game finishes the turn for that player: it places setup pieces, rolls, discards, moves the bandit, then ends the turn. Players get at least 20 seconds to discard after a 7.
+- **Board feel:** three-quarter-view settlements and cities in each player's colour, roads that draw out from your network, buildings that drop into place, and soft wooden placement sounds generated in the browser. The speaker button in the top bar mutes them.
 - **Autosave:** the game is saved in the browser after every move, so you can close the tab and resume.
 - Runs from static files. No build step, server or dependencies.
 
@@ -27,7 +29,7 @@ Keyboard: <kbd>R</kbd> roll · <kbd>E</kbd> end turn · <kbd>Esc</kbd> cancel.
 How it works: browsers connect directly to each other over WebRTC using [PeerJS](https://peerjs.com). The free public PeerJS service only introduces the browsers to each other; it can also relay traffic when a strict firewall blocks a direct connection. The host's browser runs the game and checks every move against the rules. Each player's browser only receives its own hand and development cards. Opponents' cards and the deck order never leave the host.
 
 - **The host should keep the tab open.** If the host reloads, the room reopens with the same code and players reconnect automatically.
-- **Players who drop out** can open the invite link again on the same device to get their seat back. They can also rejoin from another device by using the same name. Meanwhile, the host can let a computer play for them.
+- **Players who drop out** can open the invite link again in the same browser tab to get their seat back. They can also rejoin from another device by using the same name. Meanwhile, the host can let a computer play for them.
 - Online play needs internet access to `0.peerjs.com`. Some corporate networks and VPNs block WebRTC entirely.
 
 ## Publishing on GitHub Pages
@@ -67,6 +69,7 @@ To try online play without internet access, run a local PeerJS server (`npx peer
 | `js/ai.js` | Computer players |
 | `js/render.js` | SVG board renderer |
 | `js/icons.js` | Resource and UI icons |
+| `js/sound.js` | Synthesized placement sounds (Web Audio, no audio files) |
 | `js/main.js` | Screens, dialogs, input, turn flow and the online host/client protocol |
 | `js/net.js` | Peer-to-peer connections (rooms, joining, reconnecting) |
 | `js/vendor/peerjs.min.js` | PeerJS 1.5.4 (MIT), bundled so the game needs no CDN |

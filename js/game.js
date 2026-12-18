@@ -61,6 +61,7 @@ export function createGame(config, rng = mathRng) {
       layout: board.layout,
       seed: board.seed,
       target: config.target || 10,
+      turnTime: Math.max(0, Number(config.turnTime) || 0), // seconds per turn, 0 = untimed
     },
     board,
     players,
