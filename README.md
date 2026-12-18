@@ -8,7 +8,7 @@ A browser board game of island settlement, trading and building for 2–4 player
 
 ## Features
 
-- **Complete rules:** snake-order setup from a randomly drawn first player, dice production, the bandit on a 7 (discarding half above 7 cards, then moving the bandit and stealing), roads, settlements and cities with the distance rule, piece limits (15 / 5 / 4), a 19-card bank with shortage rules, 4:1 bank trades, 3:1 and 2:1 harbors, player-to-player trading, all five development cards, Longest Road and Largest Army, and victory at 10 points on your own turn.
+- **Complete rules:** snake-order setup from a randomly drawn first player, dice production, the bandit on a 7 (discarding half above 7 cards, then moving the bandit and stealing), roads, settlements and cities with the distance rule, piece limits (15 / 5 / 4), a 19-card bank with shortage rules, 4:1 bank trades, 3:1 and 2:1 harbors, player-to-player trading (including gifts: offer cards and ask for nothing back), all five development cards, Longest Road and Largest Army, and victory at 10 points on your own turn.
 - **Large island for 5–6 players:** 30 tiles, 11 harbors, a bigger bank and development deck, and a special building phase after each turn in which every other player may build or buy a card.
 - **Lakes mode:** inland lakes replace the deserts. They produce nothing, and every corner on a lake shore has a jetty that trades any resource at 3:1.
 - **Random first player:** a random draw decides who places first, and play goes round the table from them.
@@ -17,7 +17,7 @@ A browser board game of island settlement, trading and building for 2–4 player
 - **Online multiplayer:** one player hosts a room and shares a five-letter code or an invite link. Friends join from their own computer or phone, and empty seats can go to computer players. See [Online play](#online-play).
 - **Hot-seat play:** with several humans on one device, a handoff screen hides each hand until its owner takes the device, including for discards on someone else's turn.
 - **Turn timer (optional):** 60 seconds, 90 seconds or 2 minutes a turn. When time runs out, the game finishes the turn for that player: it places setup pieces, rolls, discards, moves the bandit, then ends the turn. Players get at least 20 seconds to discard after a 7.
-- **Board feel:** three-quarter-view settlements and cities in each player's colour, roads that draw out from your network, buildings that drop into place, and soft wooden placement sounds generated in the browser. The speaker button in the top bar mutes them.
+- **Board feel:** three-quarter-view settlements and cities in each player's colour, roads that draw out from your network, buildings that drop into place, soft wooden placement sounds, and a harbor bell with a rising horn call when your turn begins. All sounds are generated in the browser. The speaker button in the top bar mutes them.
 - **Autosave:** the game is saved in the browser after every move, so you can close the tab and resume.
 - Runs from static files. No build step, server or dependencies.
 

@@ -82,6 +82,61 @@ function slide(at, dur) {
   n.stop(t + dur + 0.02);
 }
 
+// A ship's bell: a struck metal tone made of inharmonic partials that ring
+// out at different rates.
+function bell(at, { freq = 660, gain = 0.5, ring = 1.8 } = {}) {
+  const t = ctx.currentTime + at;
+  const partials = [[1, 1, 1], [2.01, 0.55, 0.6], [2.76, 0.35, 0.45], [5.4, 0.18, 0.2], [8.9, 0.08, 0.1]];
+  for (const [ratio, amp, life] of partials) {
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = 'sine';
+    o.frequency.value = freq * ratio;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(gain * amp, t + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + ring * life);
+    o.connect(g).connect(master);
+    o.start(t);
+    o.stop(t + ring * life + 0.05);
+  }
+  knock(at, { freq: freq * 2, drop: 0.9, decay: 0.03, gain: 0.08, click: 5200, clickGain: 0.22, q: 3 });
+}
+
+// A herder's horn: two slightly detuned reeds through a soft filter, with a
+// gentle swell and a little vibrato once the note settles.
+function horn(at, freq, dur, gain = 0.2) {
+  const t = ctx.currentTime + at;
+  const lp = ctx.createBiquadFilter();
+  lp.type = 'lowpass';
+  lp.frequency.setValueAtTime(freq * 2.2, t);
+  lp.frequency.linearRampToValueAtTime(freq * 4, t + 0.12);
+  lp.Q.value = 0.8;
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(gain, t + 0.07);
+  g.gain.setValueAtTime(gain, t + dur * 0.7);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  lp.connect(g).connect(master);
+  const vib = ctx.createOscillator();
+  const vibAmt = ctx.createGain();
+  vib.frequency.value = 5.2;
+  vibAmt.gain.setValueAtTime(0, t);
+  vibAmt.gain.linearRampToValueAtTime(freq * 0.006, t + dur * 0.6);
+  vib.connect(vibAmt);
+  for (const detune of [-6, 5]) {
+    const o = ctx.createOscillator();
+    o.type = 'sawtooth';
+    o.frequency.value = freq;
+    o.detune.value = detune;
+    vibAmt.connect(o.frequency);
+    o.connect(lp);
+    o.start(t);
+    o.stop(t + dur + 0.05);
+  }
+  vib.start(t);
+  vib.stop(t + dur + 0.05);
+}
+
 const SOUNDS = {
   // Timed to the board animations: roads draw out, buildings drop and land.
   road() {
@@ -96,6 +151,18 @@ const SOUNDS = {
     knock(0.27, { freq: 150, drop: 0.45, decay: 0.28, gain: 1, click: 1100, clickGain: 0.7 });
     knock(0.4, { freq: 190, drop: 0.55, decay: 0.12, gain: 0.35, click: 1800, clickGain: 0.2 });
     knock(0.5, { freq: 240, drop: 0.6, decay: 0.07, gain: 0.15, click: 2400, clickGain: 0.1 });
+  },
+  // Your turn: the harbor bell, then a rising horn call (G, C, then a held E).
+  turn() {
+    bell(0, { freq: 784, gain: 0.42, ring: 1.6 });
+    horn(0.22, 392, 0.2);
+    horn(0.4, 523.25, 0.2);
+    horn(0.58, 659.25, 0.75, 0.22);
+  },
+  // Building between turns: just the bell, twice, quieter.
+  build() {
+    bell(0, { freq: 784, gain: 0.3, ring: 1.2 });
+    bell(0.26, { freq: 784, gain: 0.2, ring: 1.2 });
   },
   // Clock tick for the last seconds of a timed turn.
   tick() {

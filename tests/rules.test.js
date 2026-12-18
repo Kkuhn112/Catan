@@ -362,3 +362,24 @@ test('five or six players: special building phase between turns', () => {
   assert.equal(t.step, 'preroll');
   assert.equal(t.current, 1);
 });
+
+test('gifts: cards can be offered for nothing, but not asked for free', () => {
+  const s = playState(3);
+  give(s, 0, { grain: 3 });
+  G.proposeTrade(s, 0, { grain: 3 }, {});
+  assert.ok(s.log.at(-1).text.includes('as a gift'));
+  G.respondTrade(s, 2, true);
+  G.acceptTrade(s, 0, 2);
+  assert.equal(s.players[0].resources.grain, 0);
+  assert.equal(s.players[2].resources.grain, 3);
+  assert.equal(s.offer, null);
+  // Asking for cards while offering none is still not allowed.
+  assert.throws(() => G.proposeTrade(s, 0, {}, { ore: 1 }), G.RuleError);
+  assert.throws(() => G.playerTrade(s, 0, 1, {}, { grain: 1 }), G.RuleError);
+});
+
+test('computer players accept gifts', async () => {
+  const AI = await import('../js/ai.js');
+  const s = playState(2);
+  assert.equal(AI.evaluateOffer(s, 1, { grain: 1 }, {}, 0), true);
+});

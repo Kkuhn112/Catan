@@ -41,6 +41,7 @@ const app = {
   lastTurnNotified: null,
   pieces: null, // piece key -> time first seen, for placement animations
   firstAnnounced: false,
+  lastTurnCue: null, // which turn the "your turn" sound last played for
   clockSkew: 0, // host clock minus ours, for turn timers on clients
   clock: null,
   lastTick: null,
@@ -519,6 +520,7 @@ function resumeGame(state) {
   app.lastDevCount = null;
   app.pieces = null;
   app.firstAnnounced = false;
+  app.lastTurnCue = null;
   // A resumed game gets a fresh clock rather than one that ran out while away.
   if (state.timer) state.timer = null;
   const humans = state.players.filter((p) => !p.ai);
@@ -1106,14 +1108,17 @@ function renderTrade() {
       <button class="btn primary" data-action="bank-trade" ${ready ? '' : 'disabled'}>${ready ? `Trade ${ratios[t.give]} ${RESOURCE_INFO[t.give].label} for 1 ${RESOURCE_INFO[t.get].label}` : 'Choose resources'}</button>`;
   } else {
     const others = s.players.filter((o) => o.id !== pid);
-    const ready = G.handTotal(t.offer) > 0 && G.handTotal(t.want) > 0 && RESOURCES.every((r) => !(t.offer[r] && t.want[r]));
+    // Wanting nothing back makes the offer a gift, which is allowed.
+    const gift = G.handTotal(t.want) === 0;
+    const ready = G.handTotal(t.offer) > 0 && RESOURCES.every((r) => !(t.offer[r] && t.want[r]));
     const offer = s.offer && s.offer.from === pid ? s.offer : null;
     const delta = Object.fromEntries(RESOURCES.map((r) => [r, (t.want[r] || 0) - (t.offer[r] || 0)]));
     body = `${handStrip(p, delta)}<div class="offer-grid">
       <div><div class="field-label">You give</div><div class="steppers">${RESOURCES.map((r) => stepper('offer', r, t.offer[r], p.resources[r])).join('')}</div></div>
       <div><div class="field-label">You want</div><div class="steppers">${RESOURCES.map((r) => stepper('want', r, t.want[r], 9)).join('')}</div></div>
     </div>
-    ${offer ? `<p class="offer-line">Offered <b>${esc(fmt(offer.give))}</b> for <b>${esc(fmt(offer.get))}</b></p>` : ''}
+    ${offer ? `<p class="offer-line">Offered <b>${esc(fmt(offer.give))}</b> ${G.handTotal(offer.get) ? `for <b>${esc(fmt(offer.get))}</b>` : 'as a gift'}</p>` : ''}
+    ${!offer && gift && ready ? '<p class="muted small">Asking for nothing makes this a gift. They still have to accept it.</p>' : ''}
     <div class="responses">
       ${others.map((o) => {
         const r = offer ? offer.responses[o.id] : null;
@@ -1127,7 +1132,7 @@ function renderTrade() {
       }).join('')}
     </div>`;
     foot = `<button class="btn" data-action="close-modal">Done</button>
-      <button class="btn primary" data-action="propose" ${ready ? '' : 'disabled'}>${offer ? 'Make new offer' : 'Propose trade'}</button>`;
+      <button class="btn primary" data-action="propose" ${ready ? '' : 'disabled'}>${offer ? 'Make new offer' : gift && ready ? 'Offer as a gift' : 'Propose trade'}</button>`;
   }
   return modalFrame('Trade', tabs + body, { wide: true, foot });
 }
@@ -1142,11 +1147,11 @@ function renderOfferPrompt() {
   const body = `<div class="offer-box" style="--pc:${from.colorHex}">
       <div><div class="field-label">${esc(from.name)} gives you</div><div class="offer-chips">${side(o.give)}</div></div>
       <div class="bank-arrow">${icon('trade', { size: 22 })}</div>
-      <div><div class="field-label">You give ${esc(from.name)}</div><div class="offer-chips">${side(o.get)}</div></div>
+      <div><div class="field-label">You give ${esc(from.name)}</div><div class="offer-chips">${G.handTotal(o.get) ? side(o.get) : '<span class="muted">Nothing — it’s a gift</span>'}</div></div>
     </div>
     ${handStrip(me, can ? Object.fromEntries(RESOURCES.map((r) => [r, (o.give[r] || 0) - (o.get[r] || 0)])) : null)}
     ${can ? '' : '<p class="muted small">You don’t have the cards they asked for.</p>'}`;
-  return modalFrame(`Trade offer from ${esc(from.name)}`, body, {
+  return modalFrame(`${G.handTotal(o.get) ? 'Trade offer' : 'Gift'} from ${esc(from.name)}`, body, {
     foot: `<button class="btn" data-action="offer-reply" data-v="0">Decline</button>
       <button class="btn primary" data-action="offer-reply" data-v="1" ${can ? '' : 'disabled'}>Accept</button>`,
   });
@@ -1164,7 +1169,7 @@ function renderRules() {
       <li><b>Development card</b> — Wool + Grain + Ore.</li></ul>
       <p class="muted">Each player has 15 roads, 5 settlements and 4 cities.</p></section>
     <section><h4>Rolling a seven</h4><p>No one produces. Anyone holding more than 7 cards returns half (rounded down) to the bank. The roller moves the bandit to a new hex and steals one random card from a player with a building on it.</p></section>
-    <section><h4>Trading</h4><p>On your turn, after rolling, you may trade with other players on any terms, or with the bank at 4:1. A settlement or city on a harbor improves that to 3:1, or 2:1 for the harbor’s resource.</p></section>
+    <section><h4>Trading</h4><p>On your turn, after rolling, you may trade with other players on any terms, or with the bank at 4:1. You may also give cards away as a gift by asking for nothing back; the other player still has to accept. A settlement or city on a harbor improves that to 3:1, or 2:1 for the harbor’s resource.</p></section>
     <section><h4>Development cards</h4><p>Play at most one per turn, at any time during your turn (even before rolling), but not on the turn you bought it. <b>Knight</b>: move the bandit and steal. <b>Road Building</b>: 2 free roads. <b>Year of Plenty</b>: take any 2 resources. <b>Monopoly</b>: take every card of one resource from all players. <b>Victory Point</b>: 1 hidden point.</p></section>
     <section><h4>Awards</h4><p><b>Longest Road</b> goes to the first player with a continuous road of 5+ segments and moves to anyone who builds a longer one. Opponent buildings break a road. <b>Largest Army</b> goes to the first player to play 3 Knights and moves to anyone who plays more.</p></section>
     <section><h4>Large island</h4><p>For five or six players: 30 tiles, 11 harbors, 24 of each resource and 34 development cards. After each turn there is a <b>special building phase</b>: every other player, in order, may build or buy a development card (no trading or playing cards) before the next player rolls.</p></section>
@@ -1345,6 +1350,18 @@ function notify() {
       if (card.turn === s.turn && DEV_INFO[card.type]) toast(`You drew <b>${DEV_INFO[card.type].label}</b>.`);
     }
     app.lastDevCount = n;
+  }
+  // A bell and horn call when a turn passes to a player on this device
+  // (you, online; any human sharing the screen, offline). Only on real
+  // changes: not when a game is loaded or joined mid-turn.
+  const turnCue = s.phase === 'over' ? null
+    : s.phase === 'setup' ? `setup-${s.setup.index}`
+      : s.step === 'specialBuild' ? `build-${s.turn}-${s.current}`
+        : `turn-${s.turn}`;
+  if (turnCue !== app.lastTurnCue) {
+    const first = app.lastTurnCue === null;
+    app.lastTurnCue = turnCue;
+    if (!first && turnCue && isLocal(s.current)) playSound(s.step === 'specialBuild' ? 'build' : 'turn');
   }
   // Online: tell players when it becomes their turn.
   if (app.net && s.phase === 'play' && s.current === app.net.seat && s.step === 'preroll' && app.lastTurnNotified !== s.turn) {
@@ -2130,6 +2147,7 @@ function clientMessage(msg) {
         app.resultsDismissed = false;
         app.pieces = null;
         app.firstAnnounced = false;
+        app.lastTurnCue = null;
       }
       if (app.rolling) app.rolling = null;
       update();
