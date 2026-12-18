@@ -254,3 +254,32 @@ test('redacted state hides other players’ cards and the deck', () => {
   assert.equal(view.deck.length, s.deck.length);
   assert.equal(s.players[1].resources.wool, 3, 'original state untouched');
 });
+
+test('a road cannot branch off only an opponent’s road', () => {
+  const s = playState(2);
+  // Player 1 owns a settlement and a road leading away from it.
+  const home = 20;
+  s.buildings[home] = { player: 1, type: 'settlement' };
+  const theirs = s.board.vertices[home].edges[0];
+  s.roads[theirs] = 1;
+  const [a, b] = s.board.edges[theirs].v;
+  const tip = a === home ? b : a;
+  const branch = s.board.vertices[tip].edges.find((e) => e !== theirs);
+  give(s, 0, { lumber: 3, brick: 3 });
+  assert.equal(G.canPlaceRoad(s, 0, branch), false);
+  assert.throws(() => G.buildRoad(s, 0, branch), G.RuleError);
+  // Player 1 can extend their own road from the same corner.
+  assert.equal(G.canPlaceRoad(s, 1, branch), true);
+  // Once player 0 has a road at that corner, they may build there too.
+  const other = s.board.vertices[tip].edges.find((e) => e !== theirs && e !== branch);
+  s.roads[other] = 0;
+  assert.equal(G.canPlaceRoad(s, 0, branch), true);
+  // An opponent's settlement on the corner blocks the way through.
+  s.buildings[tip] = { player: 1, type: 'settlement' };
+  assert.equal(G.canPlaceRoad(s, 0, branch), false);
+});
+
+test('the turn timer setting is kept in the game config', () => {
+  assert.equal(G.createGame({ players: players(2), turnTime: 90 }).config.turnTime, 90);
+  assert.equal(G.createGame({ players: players(2) }).config.turnTime, 0);
+});

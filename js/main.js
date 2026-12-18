@@ -7,6 +7,7 @@ import { generateBoard } from './board.js';
 import { randomSeed } from './rng.js';
 import * as G from './game.js';
 import * as AI from './ai.js';
+import { play as playSound, setSoundEnabled, unlockAudio } from './sound.js';
 import { renderBoard } from './render.js';
 import { icon } from './icons.js';
 import { HostRoom, ClientLink, newRoomCode, normaliseCode, clientId as getClientId, describeError, brokerParam } from './net.js';
@@ -38,6 +39,10 @@ const app = {
   lastRollId: 0,
   lastDevCount: null,
   lastTurnNotified: null,
+  pieces: null, // piece key -> time first seen, for placement animations
+  clockSkew: 0, // host clock minus ours, for turn timers on clients
+  clock: null,
+  lastTick: null,
 };
 
 function defaultConfig() {
@@ -52,11 +57,12 @@ function defaultConfig() {
     layout: 'standard',
     seed: randomSeed(),
     target: 10,
+    turnTime: 0,
   };
 }
 
 function loadPrefs() {
-  try { return { speed: 'normal', ...JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') }; } catch { return { speed: 'normal' }; }
+  try { return { speed: 'normal', sound: true, ...JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') }; } catch { return { speed: 'normal', sound: true }; }
 }
 function savePrefs() {
   try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { /* storage unavailable */ }
@@ -247,6 +253,12 @@ function mapFields(c, shuffled) {
           ${[8, 10, 12].map((n) => `<button class="${c.target === n ? 'on' : ''}" data-action="set-target" data-v="${n}">${n}</button>`).join('')}
         </div>
       </div>
+    </div>
+    <div class="field">
+      <div class="field-label">Turn timer</div>
+      <div class="seg">
+        ${TURN_TIMES.map((n) => `<button class="${(c.turnTime || 0) === n ? 'on' : ''}" data-action="set-timer" data-v="${n}">${timerLabel(n)}</button>`).join('')}
+      </div>
     </div>`;
 }
 
@@ -320,7 +332,7 @@ function renderClientLobby() {
       <p class="lede">Waiting for ${esc(lobby.players[0].name)} to start the game.</p>
       <div class="field"><div class="field-label">Players <span class="muted">${lobby.players.length} of 4</span></div><div class="prows">${rows}</div></div>
       <div class="field"><div class="field-label">Map</div>
-        <p class="muted">${lobby.shape === 'classic' ? 'Classic' : 'Random'} island · ${shuffled ? `seed <code>${esc(lobby.seed)}</code>` : 'standard layout'} · ${lobby.target} points to win</p></div>
+        <p class="muted">${lobby.shape === 'classic' ? 'Classic' : 'Random'} island · ${shuffled ? `seed <code>${esc(lobby.seed)}</code>` : 'standard layout'} · ${lobby.target} points to win · ${lobby.turnTime ? `${timerLabel(lobby.turnTime)} turns` : 'no turn timer'}</p></div>
       <div class="setup-actions"><button class="btn lg" data-action="leave">Leave room</button></div>`;
   }
   const board = lobby ? generateBoard(lobby) : null;
@@ -390,6 +402,9 @@ function handleSetupClick(t) {
     case 'reroll':
       c.seed = randomSeed();
       break;
+    case 'set-timer':
+      c.turnTime = Number(t.dataset.v);
+      break;
     case 'set-target':
       c.target = Number(t.dataset.v);
       break;
@@ -455,6 +470,9 @@ function resumeGame(state) {
   app.lastSeenSteal = state.lastSteal ? state.lastSteal.seq : 0;
   app.resultsDismissed = false;
   app.lastDevCount = null;
+  app.pieces = null;
+  // A resumed game gets a fresh clock rather than one that ran out while away.
+  if (state.timer) state.timer = null;
   const humans = state.players.filter((p) => !p.ai);
   app.revealed = humans.length === 1 ? humans[0].id : null;
   if (state.hostCode && !app.net) {
@@ -581,8 +599,10 @@ function renderGame() {
         <span class="status-turn">${s.phase === 'setup' ? 'Setup' : `Turn ${s.turn}`}</span>
         <span class="status-player">${playerDot(cur)}${esc(cur.name)}</span>
         <span class="status-step">${stepText()}</span>
+        ${timerMarkup()}
       </div>
       <div class="top-actions">
+        <button class="btn ghost-light icon-only" data-action="sound" data-v="${prefs.sound ? 'off' : 'on'}" title="${prefs.sound ? 'Mute sound effects' : 'Turn sound effects on'}" aria-label="${prefs.sound ? 'Mute sound effects' : 'Turn sound effects on'}">${icon(prefs.sound ? 'sound' : 'mute', { size: 17 })}</button>
         <button class="btn ghost-light" data-action="rules">${icon('book', { size: 17 })}<span class="hide-sm">Rules</span></button>
         <button class="btn ghost-light" data-action="menu">${icon('menu', { size: 17 })}<span class="hide-sm">Menu</span></button>
       </div>
@@ -593,7 +613,7 @@ function renderGame() {
     <main class="board-area">
       ${renderPrompt(targets)}
       <div class="board-holder ${Object.keys(targets).length ? 'interactive' : ''}">
-        ${renderBoard(s.board, s, { targets, targetColor: cur.colorHex, production: s.lastProduction })}
+        ${renderBoard(s.board, s, { targets, targetColor: cur.colorHex, production: s.lastProduction, fresh: freshPieces(s) })}
       </div>
     </main>
 
@@ -1089,6 +1109,9 @@ function renderMenu() {
   const body = `<div class="menu-list">
     <div class="menu-row"><span>Map</span><span>${s.config.shape === 'classic' ? 'Classic' : 'Random'} island · ${seed}</span></div>
     <div class="menu-row"><span>Points to win</span><span>${s.config.target}</span></div>
+    <div class="menu-row"><span>Turn timer</span><span>${s.config.turnTime ? timerLabel(s.config.turnTime) : 'Off'}</span></div>
+    <div class="menu-row"><span>Sound effects</span>
+      <div class="seg small">${[['on', true], ['off', false]].map(([l, v]) => `<button class="${!!prefs.sound === v ? 'on' : ''}" data-action="sound" data-v="${l}">${l[0].toUpperCase() + l.slice(1)}</button>`).join('')}</div></div>
     ${app.net ? `<div class="menu-row"><span>Room</span><span class="menu-room"><code>${esc(app.net.code)}</code>
       <button class="btn small" data-action="copy-link">${icon('link', { size: 14 })}Copy link</button></span></div>` : ''}
     ${isClient() ? '' : `<div class="menu-row"><span>Computer speed</span>
@@ -1217,6 +1240,7 @@ function update() {
   }
   if (app.modal && app.modal.type === 'steal' && s.step !== 'steal') app.modal = null;
   if (app.modal && app.modal.type === 'discard' && (s.step !== 'discard' || !s.discards[app.modal.pid])) app.modal = null;
+  if (!isClient()) syncTimer(s);
   notify();
   if (!isClient()) saveGame();
   renderGame();
@@ -1302,6 +1326,147 @@ function runAI(pid) {
     if (s.step === 'main' && s.current === pid) G.endTurn(s, pid);
   }
   afterAction();
+}
+
+// ---------------------------------------------------------------------------
+// Placement animations and sounds
+
+const FRESH_MS = 1200;
+
+/**
+ * Pieces placed in the last moment, as key -> ms since placement. The first
+ * render of a game only records what is already on the board, so loading a
+ * game or joining one does not replay every piece.
+ */
+function freshPieces(s) {
+  const now = performance.now();
+  const keys = [
+    ...Object.keys(s.roads).map((e) => `r${e}`),
+    ...Object.entries(s.buildings).map(([v, b]) => `b${v}${b.type}`),
+  ];
+  if (!app.pieces) {
+    app.pieces = new Map(keys.map((k) => [k, -Infinity]));
+    return null;
+  }
+  const fresh = new Map();
+  const sounds = new Set();
+  for (const k of keys) {
+    if (!app.pieces.has(k)) {
+      app.pieces.set(k, now);
+      sounds.add(k[0] === 'r' ? 'road' : k.endsWith('city') ? 'city' : 'settlement');
+    }
+    const age = now - app.pieces.get(k);
+    if (age < FRESH_MS) fresh.set(k, age);
+  }
+  // Several pieces at once (a city replacing a settlement, two free roads
+  // from a card) make one sound, the heaviest.
+  for (const name of ['city', 'settlement', 'road']) {
+    if (sounds.has(name)) { playSound(name); break; }
+  }
+  return fresh;
+}
+
+// ---------------------------------------------------------------------------
+// Turn timer
+//
+// The host (or the only browser, offline) owns the clock: state.timer holds
+// the turn it belongs to and when it runs out, in the host's time. Clients
+// correct for their own clock with the host time sent alongside each state.
+
+const TURN_TIMES = [0, 60, 90, 120];
+
+function timerLabel(sec) {
+  if (!sec) return 'Off';
+  return sec % 60 ? `${sec}s` : `${sec / 60} min`;
+}
+
+function turnKey(s) {
+  return s.phase === 'setup' ? `setup-${s.setup.index}` : `turn-${s.turn}`;
+}
+
+function syncTimer(s) {
+  const limit = s.config.turnTime;
+  if (!limit || s.phase === 'over') {
+    s.timer = null;
+    return;
+  }
+  const now = Date.now();
+  const key = turnKey(s);
+  if (!s.timer || s.timer.key !== key) {
+    s.timer = { key, endsAt: now + limit * 1000, discard: false };
+  }
+  // Discarding after a seven is other players' move: give them time for it.
+  if (s.phase === 'play' && s.step === 'discard' && !s.timer.discard) {
+    s.timer.discard = true;
+    s.timer.endsAt = Math.max(s.timer.endsAt, now + 20000);
+  }
+}
+
+function timeLeft(s) {
+  if (!s || !s.timer) return null;
+  const now = Date.now() + (isClient() ? app.clockSkew : 0);
+  return Math.max(0, s.timer.endsAt - now);
+}
+
+function timerMarkup() {
+  const s = S();
+  const ms = timeLeft(s);
+  if (ms === null) return '';
+  const sec = Math.ceil(ms / 1000);
+  const frac = Math.min(1, ms / (s.config.turnTime * 1000));
+  return `<span class="timer ${sec <= 10 ? 'low' : ''}" title="Time left this turn" style="--frac:${frac.toFixed(3)}">
+    ${icon('clock', { size: 15 })}<b>${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}</b></span>`;
+}
+
+// One tick a second keeps the countdown moving without re-rendering the
+// board, and on the host ends turns that run out.
+function clockTick() {
+  const s = S();
+  if (app.screen !== 'game' || !s || !s.timer) return;
+  const el = root.querySelector('.timer');
+  if (el) el.outerHTML = timerMarkup();
+  const ms = timeLeft(s);
+  const sec = Math.ceil(ms / 1000);
+  const mine = G.pendingActors(s).includes(viewerId());
+  if (mine && sec > 0 && sec <= 5 && app.lastTick !== `${s.timer.key}:${sec}`) {
+    app.lastTick = `${s.timer.key}:${sec}`;
+    playSound('tick');
+  }
+  // Computers never run out of time; only a person who still owes a move does.
+  if (ms <= 0 && !isClient() && G.pendingActors(s).some((id) => !s.players[id].ai)) timeUp();
+}
+
+/** Make the moves a player who ran out of time still owes, then end the turn. */
+function timeUp() {
+  const s = S();
+  if (app.rolling || !s.timer) return;
+  const key = s.timer.key;
+  const late = new Set();
+  for (let guard = 0; guard < 40 && s.phase !== 'over'; guard++) {
+    const pid = G.pendingActors(s).find((id) => !s.players[id].ai);
+    if (pid === undefined) break;
+    if (!late.has(pid)) {
+      late.add(pid);
+      G.log(s, `${s.players[pid].name} ran out of time.`, pid, 'system');
+    }
+    try {
+      if (s.phase === 'play' && s.step === 'main') G.endTurn(s, pid);
+      else if (s.phase === 'play' && s.step === 'preroll') G.rollDice(s, pid);
+      else AI.act(s, pid); // setup placement, discard, bandit, steal, free roads
+    } catch (e) {
+      console.error(e);
+      break;
+    }
+    if (turnKey(s) !== key) break;
+  }
+  if (late.size) {
+    const v = viewerId();
+    toast(late.has(v) ? '<b>Time’s up.</b> Your turn was finished for you.' : 'Time’s up.', late.has(v) ? 'warn' : '');
+    app.mode = null;
+    app.modal = app.modal && ['rules', 'menu'].includes(app.modal.type) ? app.modal : null;
+    app.trade = null;
+  }
+  update();
 }
 
 function animateRoll(pid) {
@@ -1430,6 +1595,13 @@ function handleGameClick(t, ev) {
       app.modal = null;
       app.config.seed = randomSeed();
       renderSetup();
+      break;
+    case 'sound':
+      prefs.sound = t.dataset.v === 'on';
+      setSoundEnabled(prefs.sound);
+      savePrefs();
+      if (prefs.sound) { unlockAudio(); playSound('settlement'); }
+      renderGame();
       break;
     case 'speed':
       prefs.speed = t.dataset.v;
@@ -1617,7 +1789,7 @@ function lobbyView(you) {
     players: c.players.map((p) => ({
       name: p.name, color: p.color, ai: !!p.ai, host: !!p.host, connected: p.remote ? !!p.connected : true,
     })),
-    shape: c.shape, layout: c.layout, seed: c.seed, target: c.target, you,
+    shape: c.shape, layout: c.layout, seed: c.seed, target: c.target, turnTime: c.turnTime || 0, you,
   };
 }
 
@@ -1781,7 +1953,7 @@ function broadcastState() {
     // The board never changes during a game; send it once per connection.
     if (net.sentBoard.has(connId)) delete copy.board;
     else net.sentBoard.add(connId);
-    net.room.send(connId, { t: 'state', seat, state: copy });
+    net.room.send(connId, { t: 'state', seat, state: copy, now: Date.now() });
   }
 }
 
@@ -1851,6 +2023,7 @@ function clientMessage(msg) {
       break;
     case 'state': {
       const state = msg.state;
+      if (typeof msg.now === 'number') app.clockSkew = msg.now - Date.now();
       if (!state.board) state.board = net.board;
       else net.board = state.board;
       if (!state.board) return;
@@ -1866,6 +2039,7 @@ function clientMessage(msg) {
         app.lastSeenSteal = state.lastSteal ? state.lastSteal.seq : 0;
         app.lastRollId = state.rollId || 0;
         app.resultsDismissed = false;
+        app.pieces = null;
       }
       if (app.rolling) app.rolling = null;
       update();
@@ -2009,4 +2183,9 @@ if (joinParam) {
   app.setupMode = 'online';
   app.joinCode = joinParam;
 }
+setSoundEnabled(prefs.sound);
+// Audio can only start after the player interacts with the page.
+document.addEventListener('pointerdown', unlockAudio, { capture: true });
+document.addEventListener('keydown', unlockAudio, { capture: true });
+app.clock = setInterval(clockTick, 500);
 renderSetup();

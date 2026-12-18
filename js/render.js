@@ -156,12 +156,47 @@ function harborMarkup(board, h) {
     ${label}</g>`;
 }
 
-function settlementPath(color) {
-  return `<path d="M-12 11V-2L0-13 12-2v13z" fill="${color}" stroke="#16191c" stroke-width="2.2" stroke-linejoin="round"/>`;
+// Mix a #rrggbb colour toward white (f > 0) or black (f < 0).
+function shade(hex, f) {
+  const n = parseInt(hex.slice(1), 16);
+  const to = f > 0 ? 255 : 0;
+  const k = Math.abs(f);
+  const ch = (v) => Math.round(v + (to - v) * k);
+  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map(ch);
+  return `#${((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1)}`;
 }
+
+const INK = '#16191c';
+const face = (points, fill, extra = '') =>
+  `<polygon points="${points}" fill="${fill}" stroke="${INK}" stroke-width="1.7" stroke-linejoin="round"${extra}/>`;
+
+// Pieces are drawn in a three-quarter view: the front faces the viewer,
+// the right side recedes up and to the right, light comes from the top left.
+function settlementPath(color) {
+  const lit = shade(color, 0.28), mid = shade(color, -0.12), dark = shade(color, -0.34);
+  return `<ellipse cx="1" cy="12.5" rx="15" ry="3.6" fill="#000" opacity=".28"/>
+    ${face('5,12 12,7 12,-4 5,1', dark)}
+    ${face('-3,-7 4,-12 12,-4 5,1', mid)}
+    ${face('-11,1 -4,-4 4,-12 -3,-7', lit)}
+    ${face('-11,12 5,12 5,1 -3,-7 -11,1', color)}
+    <path d="M-5.5 12v-5.5a2.5 2.5 0 0 1 5 0V12" fill="${dark}" stroke="${INK}" stroke-width="1.2"/>
+    <path d="M-9.5 1.6 -3-5.2" stroke="#fff" stroke-opacity=".35" stroke-width="1.3" stroke-linecap="round"/>`;
+}
+
 function cityPath(color) {
-  return `<path d="M-18 12V-1H-3v-7l8.5-8.5L14-8v20z" fill="${color}" stroke="#16191c" stroke-width="2.2" stroke-linejoin="round"/>
-          <path d="M-3 12V-1" stroke="#16191c" stroke-opacity=".35" stroke-width="1.5"/>`;
+  const lit = shade(color, 0.28), mid = shade(color, -0.12), dark = shade(color, -0.34);
+  return `<ellipse cx="0" cy="12.5" rx="20" ry="4.2" fill="#000" opacity=".28"/>
+    ${face('-16,1 0,1 7,-5 -9,-5', mid)}
+    ${face('-16,12 0,12 0,1 -16,1', color)}
+    ${face('10,12 17,7 17,-11 10,-6', dark)}
+    ${face('5,-12 12,-17 17,-11 10,-6', mid)}
+    ${face('0,-6 7,-11 12,-17 5,-12', lit)}
+    ${face('0,12 10,12 10,-6 5,-12 0,-6', color)}
+    <rect x="-12.5" y="4" width="3.6" height="4.4" rx=".6" fill="${dark}" stroke="${INK}" stroke-width="1"/>
+    <rect x="-6" y="4" width="3.6" height="4.4" rx=".6" fill="${dark}" stroke="${INK}" stroke-width="1"/>
+    <path d="M3 12V5.5a2 2 0 0 1 4 0V12" fill="${dark}" stroke="${INK}" stroke-width="1.1"/>
+    <rect x="3.4" y="-3.5" width="3.2" height="4" rx=".6" fill="${dark}" stroke="${INK}" stroke-width="1"/>
+    <path d="M1.2-6.2 5-10.6" stroke="#fff" stroke-opacity=".35" stroke-width="1.3" stroke-linecap="round"/>`;
 }
 
 function bandit(x, y) {
@@ -178,7 +213,7 @@ function bandit(x, y) {
  * @param {object} [opts]
  */
 export function renderBoard(board, state = null, opts = {}) {
-  const { targets = {}, targetColor = '#ffffff', production = null } = opts;
+  const { targets = {}, targetColor = '#ffffff', production = null, fresh = null } = opts;
   const xs = board.hexes.map((h) => h.x * S);
   const ys = board.hexes.map((h) => h.y * S);
   const pad = S * 1.75;
@@ -190,8 +225,8 @@ export function renderBoard(board, state = null, opts = {}) {
     <clipPath id="hexclip"><polygon points="${hexPoints(0.95)}"/></clipPath>
     ${Object.entries(TERRAIN_FILL).map(([t, [a, b]]) => `
       <radialGradient id="g-${t}" cx="50%" cy="40%" r="65%"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></radialGradient>`).join('')}
-    <filter id="shadow" x="-50%" y="-50%" width="200%" height="200%"><feDropShadow dx="0" dy="2" stdDeviation="1.6" flood-color="#000" flood-opacity=".4"/></filter>
-    <filter id="soft" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#061820" flood-opacity=".45"/></filter>
+    <filter id="shadow" filterUnits="userSpaceOnUse" x="${minX}" y="${minY}" width="${maxX - minX}" height="${maxY - minY}"><feDropShadow dx="0" dy="2" stdDeviation="1.6" flood-color="#000" flood-opacity=".4"/></filter>
+    <filter id="soft" filterUnits="userSpaceOnUse" x="${minX}" y="${minY}" width="${maxX - minX}" height="${maxY - minY}"><feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#061820" flood-opacity=".45"/></filter>
   </defs>`);
 
   // Sea texture
@@ -228,21 +263,40 @@ export function renderBoard(board, state = null, opts = {}) {
   }
 
   if (state) {
+    // `fresh` maps piece keys placed moments ago to the ms since placement,
+    // so the entrance animation survives re-renders without restarting.
+    const anim = (key) => {
+      const age = fresh && fresh.get(key);
+      return age === undefined ? null : { cls: ' fresh', style: ` style="--age:${-Math.round(age)}ms"` };
+    };
+    const NO_ANIM = { cls: '', style: '' };
+    const touches = (v, pid, eid) => {
+      const b = state.buildings[v];
+      return (b && b.player === pid) || board.vertices[v].edges.some((e) => e !== Number(eid) && state.roads[e] === pid);
+    };
     for (const [eid, pid] of Object.entries(state.roads)) {
       const e = board.edges[eid];
-      const a = board.vertices[e.v[0]], b = board.vertices[e.v[1]];
+      // Draw from the end that joins the network, so a new road grows outward.
+      let [a, b] = [board.vertices[e.v[0]], board.vertices[e.v[1]]];
+      if (!touches(e.v[0], pid, eid) && touches(e.v[1], pid, eid)) [a, b] = [b, a];
       const t = 0.2;
       const x1 = (a.x + (b.x - a.x) * t) * S, y1 = (a.y + (b.y - a.y) * t) * S;
       const x2 = (b.x + (a.x - b.x) * t) * S, y2 = (b.y + (a.y - b.y) * t) * S;
       const color = state.players[pid].colorHex;
-      parts.push(`<g class="road" filter="url(#shadow)"><line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#16191c" stroke-width="16" stroke-linecap="round"/>
-        <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${color}" stroke-width="10.5" stroke-linecap="round"/></g>`);
+      const ln = `x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" pathLength="1" stroke-linecap="round"`;
+      const ra = anim(`r${eid}`) || NO_ANIM;
+      parts.push(`<g class="road${ra.cls}"${ra.style} filter="url(#shadow)">
+        <line ${ln} stroke="${INK}" stroke-width="16"/>
+        <line ${ln} stroke="${color}" stroke-width="10.5"/>
+        <line ${ln} stroke="${shade(color, 0.35)}" stroke-width="3" transform="translate(-1.2 -2)" stroke-opacity=".8"/></g>`);
     }
     for (const [vid, b] of Object.entries(state.buildings)) {
       const v = board.vertices[vid];
       const color = state.players[b.player].colorHex;
-      parts.push(`<g class="building ${b.type}" transform="translate(${v.x * S} ${v.y * S}) scale(1.3)" filter="url(#shadow)">
-        ${b.type === 'city' ? cityPath(color) : settlementPath(color)}</g>`);
+      const a = anim(`b${vid}${b.type}`);
+      parts.push(`<g transform="translate(${v.x * S} ${v.y * S}) scale(${b.type === 'city' ? 1.5 : 1.55})">
+        ${a ? `<ellipse class="dust"${a.style} cx="0" cy="12" rx="16" ry="5"/>` : ''}
+        <g class="building ${b.type}${(a || NO_ANIM).cls}"${(a || NO_ANIM).style} filter="url(#shadow)">${b.type === 'city' ? cityPath(color) : settlementPath(color)}</g></g>`);
     }
   }
 

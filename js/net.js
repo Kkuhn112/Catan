@@ -17,17 +17,23 @@ export function normaliseCode(code) {
   return String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
 }
 
+// Identifies this player to the host so a reload returns them to their seat.
+// It is kept per browser tab (sessionStorage survives a reload), so two
+// players sharing one browser in separate tabs are never mistaken for each
+// other. A player who closes the tab gets back in by joining with the same name.
 export function clientId() {
   const KEY = 'hexhaven.client';
+  const make = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
   try {
-    let id = localStorage.getItem(KEY);
+    let id = sessionStorage.getItem(KEY);
     if (!id) {
-      id = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
-      localStorage.setItem(KEY, id);
+      id = make();
+      sessionStorage.setItem(KEY, id);
     }
     return id;
   } catch {
-    return `anon-${Math.random().toString(36).slice(2)}`;
+    if (!clientId.memo) clientId.memo = make();
+    return clientId.memo;
   }
 }
 
