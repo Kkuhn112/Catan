@@ -246,6 +246,8 @@ export function chooseDiscard(state, pid) {
 export function evaluateOffer(state, pid, receive, pay, proposer) {
   const p = state.players[pid];
   for (const r of RESOURCES) if ((pay[r] || 0) > p.resources[r]) return false;
+  // A gift costs nothing: always take it.
+  if (G.handTotal(receive) > 0 && G.handTotal(pay) === 0) return true;
   const proposerVp = G.victoryPoints(state, proposer, { includeHidden: false });
   if (proposerVp >= state.config.target - 2) return false;
   const w = needWeights(state, pid);

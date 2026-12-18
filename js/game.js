@@ -643,7 +643,9 @@ export function bankTrade(state, pid, give, get) {
 export function playerTrade(state, pid, partnerId, give, get) {
   requireTurn(state, pid, ['main']);
   if (partnerId === pid || !state.players[partnerId]) fail('Choose another player to trade with.');
-  if (!handTotal(give) || !handTotal(get)) fail('Both sides of a trade must include at least one card.');
+  // Gifts are allowed: you may give cards and ask for nothing back. Asking
+  // for cards while offering nothing is not.
+  if (!handTotal(give)) fail('Offer at least one card.');
   const p = state.players[pid];
   const q = state.players[partnerId];
   for (const r of RESOURCES) {
@@ -655,7 +657,9 @@ export function playerTrade(state, pid, partnerId, give, get) {
     p.resources[r] += (get[r] || 0) - (give[r] || 0);
     q.resources[r] += (give[r] || 0) - (get[r] || 0);
   }
-  log(state, `${p.name} trades ${formatHand(give)} to ${q.name} for ${formatHand(get)}.`, pid, 'trade');
+  log(state, handTotal(get)
+    ? `${p.name} trades ${formatHand(give)} to ${q.name} for ${formatHand(get)}.`
+    : `${p.name} gives ${formatHand(give)} to ${q.name} as a gift.`, pid, 'trade');
 }
 
 // Offers between players. The current player proposes; every other player
@@ -669,7 +673,7 @@ export function proposeTrade(state, pid, give, get) {
   requireTurn(state, pid, ['main']);
   const g = cleanHand(give);
   const w = cleanHand(get);
-  if (!handTotal(g) || !handTotal(w)) fail('Both sides of a trade must include at least one card.');
+  if (!handTotal(g)) fail('Offer at least one card. You can ask for nothing back, but not for cards for free.');
   const p = state.players[pid];
   for (const r of RESOURCES) {
     if (g[r] && w[r]) fail('You cannot give and receive the same resource.');
@@ -679,7 +683,7 @@ export function proposeTrade(state, pid, give, get) {
   for (const o of state.players) if (o.id !== pid) responses[o.id] = 'pending';
   state.offerSeq = (state.offerSeq || 0) + 1;
   state.offer = { id: state.offerSeq, from: pid, give: g, get: w, responses };
-  log(state, `${p.name} offers ${formatHand(g)} for ${formatHand(w)}.`, pid, 'trade');
+  log(state, handTotal(w) ? `${p.name} offers ${formatHand(g)} for ${formatHand(w)}.` : `${p.name} offers ${formatHand(g)} as a gift.`, pid, 'trade');
 }
 
 export function respondTrade(state, pid, accept) {
