@@ -17,7 +17,7 @@ A browser board game of island settlement, trading and building for 2–4 player
 - **Online multiplayer:** one player hosts a room and shares a five-letter code or an invite link. Friends join from their own computer or phone, and empty seats can go to computer players. See [Online play](#online-play).
 - **Hot-seat play:** with several humans on one device, a handoff screen hides each hand until its owner takes the device, including for discards on someone else's turn.
 - **Turn timer (optional):** 60 seconds, 90 seconds or 2 minutes a turn. When time runs out, the game finishes the turn for that player: it places setup pieces, rolls, discards, moves the bandit, then ends the turn. Players get at least 20 seconds to discard after a 7.
-- **Board feel:** three-quarter-view settlements and cities in each player's colour, roads that draw out from your network, buildings that drop into place, and soft wooden placement sounds generated in the browser. The speaker button in the top bar mutes them.
+- **Board feel:** three-quarter-view settlements and cities in each player's colour, roads that draw out from your network, buildings that drop into place, soft wooden placement sounds, and a harbor bell with a rising horn call when your turn begins. All sounds are generated in the browser. The speaker button in the top bar mutes them.
 - **Autosave:** the game is saved in the browser after every move, so you can close the tab and resume.
 - Runs from static files. No build step, server or dependencies.
 

@@ -41,6 +41,7 @@ const app = {
   lastTurnNotified: null,
   pieces: null, // piece key -> time first seen, for placement animations
   firstAnnounced: false,
+  lastTurnCue: null, // which turn the "your turn" sound last played for
   clockSkew: 0, // host clock minus ours, for turn timers on clients
   clock: null,
   lastTick: null,
@@ -519,6 +520,7 @@ function resumeGame(state) {
   app.lastDevCount = null;
   app.pieces = null;
   app.firstAnnounced = false;
+  app.lastTurnCue = null;
   // A resumed game gets a fresh clock rather than one that ran out while away.
   if (state.timer) state.timer = null;
   const humans = state.players.filter((p) => !p.ai);
@@ -1346,6 +1348,18 @@ function notify() {
     }
     app.lastDevCount = n;
   }
+  // A bell and horn call when a turn passes to a player on this device
+  // (you, online; any human sharing the screen, offline). Only on real
+  // changes: not when a game is loaded or joined mid-turn.
+  const turnCue = s.phase === 'over' ? null
+    : s.phase === 'setup' ? `setup-${s.setup.index}`
+      : s.step === 'specialBuild' ? `build-${s.turn}-${s.current}`
+        : `turn-${s.turn}`;
+  if (turnCue !== app.lastTurnCue) {
+    const first = app.lastTurnCue === null;
+    app.lastTurnCue = turnCue;
+    if (!first && turnCue && isLocal(s.current)) playSound(s.step === 'specialBuild' ? 'build' : 'turn');
+  }
   // Online: tell players when it becomes their turn.
   if (app.net && s.phase === 'play' && s.current === app.net.seat && s.step === 'preroll' && app.lastTurnNotified !== s.turn) {
     app.lastTurnNotified = s.turn;
@@ -2130,6 +2144,7 @@ function clientMessage(msg) {
         app.resultsDismissed = false;
         app.pieces = null;
         app.firstAnnounced = false;
+        app.lastTurnCue = null;
       }
       if (app.rolling) app.rolling = null;
       update();
