@@ -381,6 +381,11 @@ export function act(state, pid) {
     G.buyDevCard(state, pid);
     return 'dev';
   }
+  // Between turns (special building phase) only building is allowed.
+  if (state.step === 'specialBuild') {
+    G.endTurn(state, pid);
+    return null;
+  }
   // Once per turn, offer another computer a 1-for-1 swap for a missing card.
   if (state.aiTradeTurn !== state.turn) {
     state.aiTradeTurn = state.turn;

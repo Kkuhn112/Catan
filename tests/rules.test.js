@@ -69,7 +69,7 @@ test('random shapes are connected and differ from the classic hexagon', () => {
 });
 
 test('setup follows snake order and the second settlement pays out', () => {
-  const s = G.createGame({ players: players(3), layout: 'standard' });
+  const s = G.createGame({ players: players(3), layout: 'standard', firstPlayer: 0 });
   const order = [];
   while (s.phase === 'setup') {
     const pid = s.current;
@@ -88,7 +88,7 @@ test('setup follows snake order and the second settlement pays out', () => {
 });
 
 test('distance rule and road connection are enforced', () => {
-  const s = G.createGame({ players: players(2), layout: 'standard' });
+  const s = G.createGame({ players: players(2), layout: 'standard', firstPlayer: 0 });
   const v = 10;
   G.placeSetupSettlement(s, 0, v);
   const neighbour = s.board.vertices[v].adj[0];
@@ -98,7 +98,7 @@ test('distance rule and road connection are enforced', () => {
 });
 
 function playState(n = 2) {
-  const s = G.createGame({ players: players(n), layout: 'standard' });
+  const s = G.createGame({ players: players(n), layout: 'standard', firstPlayer: 0, size: n > 4 ? 'large' : 'standard' });
   s.phase = 'play';
   s.step = 'main';
   s.current = 0;
@@ -282,4 +282,83 @@ test('a road cannot branch off only an opponent’s road', () => {
 test('the turn timer setting is kept in the game config', () => {
   assert.equal(G.createGame({ players: players(2), turnTime: 90 }).config.turnTime, 90);
   assert.equal(G.createGame({ players: players(2) }).config.turnTime, 0);
+});
+
+test('the first player is drawn at random and setup snakes from them', () => {
+  const firsts = new Set();
+  for (let i = 0; i < 60; i++) {
+    const s = G.createGame({ players: players(4) });
+    firsts.add(s.current);
+    const f = s.current;
+    assert.deepEqual(s.setup.order, [0, 1, 2, 3].map((k) => (f + k) % 4).concat([3, 2, 1, 0].map((k) => (f + k) % 4)));
+  }
+  assert.ok(firsts.size > 1, 'always the same first player');
+});
+
+test('large island: 30 tiles, bigger bank and deck, up to six players', () => {
+  const s = G.createGame({ players: players(6), size: 'large', layout: 'random', seed: 'BIG' });
+  assert.equal(s.board.hexes.length, 30);
+  assert.equal(s.board.harbors.length, 11);
+  assert.equal(s.bank.ore, 24);
+  assert.equal(s.deck.length, 34);
+  assert.throws(() => G.createGame({ players: players(5) }), G.RuleError);
+  for (let i = 0; i < 25; i++) {
+    for (const shape of ['classic', 'random']) {
+      const b = generateBoard({ size: 'large', shape, layout: 'random', seed: `L${i}` });
+      const key = new Map(b.hexes.map((h) => [`${h.q},${h.r}`, h]));
+      for (const h of b.hexes) {
+        if (h.number !== 6 && h.number !== 8) continue;
+        for (const [a, c] of [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]]) {
+          const n = key.get(`${h.q + a},${h.r + c}`);
+          assert.ok(!n || (n.number !== 6 && n.number !== 8), 'red numbers touch');
+        }
+      }
+    }
+  }
+});
+
+test('lakes mode: inland lakes with 3:1 docks on their shores', () => {
+  for (const size of ['standard', 'large']) {
+    for (let i = 0; i < 10; i++) {
+      const b = generateBoard({ size, shape: i % 2 ? 'random' : 'classic', layout: 'random', seed: `K${i}`, lakes: true });
+      const lakes = b.hexes.filter((h) => h.terrain === 'lake');
+      assert.equal(lakes.length, size === 'large' ? 2 : 1);
+      assert.equal(b.hexes.filter((h) => h.terrain === 'desert').length, 0);
+      for (const h of lakes) {
+        assert.equal(h.number, null);
+        for (const v of h.vertices) assert.ok(b.vertices[v].harbor, 'shore corner without a dock');
+      }
+    }
+  }
+  const s = G.createGame({ players: players(2), lakes: true, layout: 'standard', firstPlayer: 0 });
+  assert.equal(s.board.hexes[s.robber].terrain, 'lake');
+  const shore = s.board.hexes[s.robber].vertices[0];
+  s.buildings[shore] = { player: 0, type: 'settlement' };
+  assert.equal(G.tradeRatios(s, 0).ore, 3);
+});
+
+test('five or six players: special building phase between turns', () => {
+  const s = playState(5);
+  give(s, 2, { lumber: 1, brick: 1 });
+  // Player 2 has a settlement to build a road from.
+  const home = 30;
+  s.buildings[home] = { player: 2, type: 'settlement' };
+  G.endTurn(s, 0);
+  assert.equal(s.step, 'specialBuild');
+  assert.equal(s.current, 1);
+  assert.equal(s.turn, 1);
+  assert.throws(() => G.bankTrade(s, 1, 'ore', 'wool'), G.RuleError);
+  G.endTurn(s, 1);
+  assert.equal(s.current, 2);
+  G.buildRoad(s, 2, s.board.vertices[home].edges[0]);
+  for (const p of [2, 3, 4]) G.endTurn(s, p);
+  assert.equal(s.specialBuild, null);
+  assert.equal(s.current, 1);
+  assert.equal(s.step, 'preroll');
+  assert.equal(s.turn, 2);
+  // Four players take turns without it.
+  const t = playState(4);
+  G.endTurn(t, 0);
+  assert.equal(t.step, 'preroll');
+  assert.equal(t.current, 1);
 });

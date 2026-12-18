@@ -1,7 +1,7 @@
 // App controller: setup screen, game screen, dialogs and computer turns.
 
 import {
-  GAME_TITLE, RESOURCES, RESOURCE_INFO, COSTS, DEV_INFO, PLAYER_COLORS, DEFAULT_NAMES, DEV_DECK,
+  GAME_TITLE, RESOURCES, RESOURCE_INFO, COSTS, DEV_INFO, PLAYER_COLORS, DEFAULT_NAMES, DEV_DECK, boardSpec,
 } from './constants.js';
 import { generateBoard } from './board.js';
 import { randomSeed } from './rng.js';
@@ -40,6 +40,7 @@ const app = {
   lastDevCount: null,
   lastTurnNotified: null,
   pieces: null, // piece key -> time first seen, for placement animations
+  firstAnnounced: false,
   clockSkew: 0, // host clock minus ours, for turn timers on clients
   clock: null,
   lastTick: null,
@@ -58,6 +59,8 @@ function defaultConfig() {
     seed: randomSeed(),
     target: 10,
     turnTime: 0,
+    size: 'standard',
+    lakes: false,
   };
 }
 
@@ -176,8 +179,8 @@ function renderSetupInner() {
       <section class="setup-preview">
         <div class="preview-board">${renderBoard(board)}</div>
         <div class="preview-caption">
-          <span>${c.shape === 'classic' ? 'Classic island' : 'Random island'} · ${shuffled ? `seed <code>${esc(c.seed)}</code>` : 'standard layout'}</span>
-          <span class="muted">19 tiles · 9 harbors · 6 and 8 never touch</span>
+          <span>${mapLabel(c)}</span>
+          <span class="muted">${mapFacts(c)}</span>
         </div>
       </section>
     </div>
@@ -213,17 +216,52 @@ function playersField(hosting) {
     </div>`;
   }).join('');
   return `<div class="field">
-    <div class="field-label">Players <span class="muted">${c.players.length} of 4</span></div>
+    <div class="field-label">Players <span class="muted">${c.players.length} of ${maxPlayers(c)}</span></div>
     <div class="prows">${rows}</div>
-    <button class="btn subtle add-player" data-action="add-player" ${c.players.length >= 4 ? 'disabled' : ''}>${icon('plus', { size: 16 })}${hosting ? 'Add computer player' : 'Add player'}</button>
+    <button class="btn subtle add-player" data-action="add-player" ${c.players.length >= maxPlayers(c) ? 'disabled' : ''}>${icon('plus', { size: 16 })}${hosting ? 'Add computer player' : 'Add player'}</button>
     <p class="hint">${hosting
       ? 'Empty seats can be filled with computer players. You can start as soon as there are two players.'
       : 'Several humans can share one screen. Each hand stays hidden until its owner takes the device.'}</p>
   </div>`;
 }
 
+function maxPlayers(cfg) {
+  return boardSpec(cfg.size).maxPlayers;
+}
+
+function mapLabel(cfg) {
+  const shuffled = cfg.shape === 'random' || cfg.layout === 'random';
+  const size = cfg.size === 'large' ? 'large ' : '';
+  const shape = `${cfg.shape === 'classic' ? 'Classic' : 'Random'} ${size}island`;
+  return `${shape}${cfg.lakes ? ' with lakes' : ''} · ${shuffled && cfg.seed ? `seed <code>${esc(cfg.seed)}</code>` : 'standard layout'}`;
+}
+
+function mapFacts(cfg) {
+  const spec = boardSpec(cfg.size);
+  return `${spec.tiles} tiles · ${spec.harbors.length} harbors${cfg.lakes ? ' · lake shores trade 3:1' : ' · 6 and 8 never touch'}`;
+}
+
 function mapFields(c, shuffled) {
+  // Players who can't be dropped (the host and people who joined online)
+  // decide whether the island can shrink back to four seats.
+  const fixedSeats = c.players.filter((p) => p.host || p.remote).length;
   return `<div class="field two">
+      <div>
+        <div class="field-label">Island size</div>
+        <div class="seg">
+          <button class="${c.size !== 'large' ? 'on' : ''}" data-action="set-size" data-v="standard" ${fixedSeats > 4 ? 'disabled title="More than four people have joined"' : ''}>Standard <span class="seg-sub">2–4</span></button>
+          <button class="${c.size === 'large' ? 'on' : ''}" data-action="set-size" data-v="large">Large <span class="seg-sub">5–6</span></button>
+        </div>
+      </div>
+      <div>
+        <div class="field-label">Lakes</div>
+        <div class="seg">
+          <button class="${!c.lakes ? 'on' : ''}" data-action="set-lakes" data-v="0">Off</button>
+          <button class="${c.lakes ? 'on' : ''}" data-action="set-lakes" data-v="1" title="Inland lakes replace the deserts. Settlements on a lake shore trade 3:1.">On</button>
+        </div>
+      </div>
+    </div>
+    <div class="field two">
       <div>
         <div class="field-label">Island shape</div>
         <div class="seg">
@@ -327,12 +365,11 @@ function renderClientLobby() {
             : `<span class="pill ${p.connected ? 'ok' : 'off'}"><i class="status-dot"></i>${p.connected ? 'Connected' : 'Left'}</span>`;
       return `<div class="prow lobby-row"><span class="swatch" style="--pc:${col.hex}"></span><div class="pname static">${esc(p.name)}</div>${tag}</div>`;
     }).join('');
-    const shuffled = lobby.shape === 'random' || lobby.layout === 'random';
     left = `<div class="setup-title"><h1>Room ${esc(n.code)}</h1><span class="pill ok"><i class="status-dot"></i>Connected</span></div>
       <p class="lede">Waiting for ${esc(lobby.players[0].name)} to start the game.</p>
-      <div class="field"><div class="field-label">Players <span class="muted">${lobby.players.length} of 4</span></div><div class="prows">${rows}</div></div>
+      <div class="field"><div class="field-label">Players <span class="muted">${lobby.players.length} of ${maxPlayers(lobby)}</span></div><div class="prows">${rows}</div></div>
       <div class="field"><div class="field-label">Map</div>
-        <p class="muted">${lobby.shape === 'classic' ? 'Classic' : 'Random'} island · ${shuffled ? `seed <code>${esc(lobby.seed)}</code>` : 'standard layout'} · ${lobby.target} points to win · ${lobby.turnTime ? `${timerLabel(lobby.turnTime)} turns` : 'no turn timer'}</p></div>
+        <p class="muted">${mapLabel(lobby)} · ${lobby.target} points to win · ${lobby.turnTime ? `${timerLabel(lobby.turnTime)} turns` : 'no turn timer'}</p></div>
       <div class="setup-actions"><button class="btn lg" data-action="leave">Leave room</button></div>`;
   }
   const board = lobby ? generateBoard(lobby) : null;
@@ -384,7 +421,7 @@ function handleSetupClick(t) {
       break;
     }
     case 'add-player': {
-      if (c.players.length >= 4) break;
+      if (c.players.length >= maxPlayers(c)) break;
       const used = new Set(c.players.map((p) => p.color));
       const color = PLAYER_COLORS.find((x) => !used.has(x.id)).id;
       const names = new Set(c.players.map((p) => p.name));
@@ -401,6 +438,16 @@ function handleSetupClick(t) {
       break;
     case 'reroll':
       c.seed = randomSeed();
+      break;
+    case 'set-size':
+      c.size = t.dataset.v === 'large' ? 'large' : 'standard';
+      // Drop computer and local seats from the end to fit a smaller island.
+      for (let k = c.players.length - 1; k >= 0 && c.players.length > maxPlayers(c); k--) {
+        if (!c.players[k].host && !c.players[k].remote) c.players.splice(k, 1);
+      }
+      break;
+    case 'set-lakes':
+      c.lakes = t.dataset.v === '1';
       break;
     case 'set-timer':
       c.turnTime = Number(t.dataset.v);
@@ -471,6 +518,7 @@ function resumeGame(state) {
   app.resultsDismissed = false;
   app.lastDevCount = null;
   app.pieces = null;
+  app.firstAnnounced = false;
   // A resumed game gets a fresh clock rather than one that ran out while away.
   if (state.timer) state.timer = null;
   const humans = state.players.filter((p) => !p.ai);
@@ -546,7 +594,7 @@ function boardTargets() {
   }
   if (s.step === 'robber') return { hexes: new Set(s.board.hexes.map((h) => h.id).filter((id) => id !== s.robber)) };
   if (s.step === 'roadBuilding') return { edges: new Set(G.validRoadSpots(s, pid)) };
-  if (s.step !== 'main') return {};
+  if (s.step !== 'main' && s.step !== 'specialBuild') return {};
   if (app.mode === 'road') return { edges: new Set(G.validRoadSpots(s, pid)) };
   if (app.mode === 'settlement') return { vertices: new Set(G.validSettlementSpots(s, pid)) };
   if (app.mode === 'city') return { vertices: new Set(G.validCitySpots(s, pid)) };
@@ -573,10 +621,11 @@ function stepText() {
     case 'steal': return you ? 'Choose a player to steal from' : `${esc(p.name)} is stealing`;
     case 'roadBuilding': return you ? `Place ${s.freeRoads} free road${s.freeRoads > 1 ? 's' : ''}` : `${esc(p.name)} is building roads`;
     default:
-      if (!you) return `${esc(p.name)} is taking their turn`;
+      if (!you) return s.step === 'specialBuild' ? `${esc(p.name)} may build between turns` : `${esc(p.name)} is taking their turn`;
       if (app.mode === 'road') return 'Choose where to build a road';
       if (app.mode === 'settlement') return 'Choose where to build a settlement';
       if (app.mode === 'city') return 'Choose a settlement to upgrade';
+      if (s.step === 'specialBuild') return 'Between turns: build or buy a card, then press Done';
       return 'Build, trade or end your turn';
   }
 }
@@ -766,7 +815,7 @@ function renderDock(viewer) {
   const diceBlock = `<div class="dice-block">
     <div class="dice ${app.rolling ? 'rolling' : ''}">${dice ? dieFace(dice[0]) + dieFace(dice[1]) : dieFace(0, 'blank') + dieFace(0, 'blank')}</div>
     ${canRoll
-      ? `<button class="btn primary roll-btn" data-action="roll">${icon('dice', { size: 17 })}Roll <kbd>R</kbd></button>`
+      ? `<button class="btn primary roll-btn" data-action="roll">${icon('dice', { size: 17 })}Roll dice</button>`
       : `<div class="dice-total ${total === 7 ? 'seven' : ''}">${total !== null ? `<b>${total}</b><span>${total === 7 ? 'Bandit' : 'rolled'}</span>` : '<span class="muted">No roll yet</span>'}</div>`}
   </div>`;
 
@@ -797,26 +846,28 @@ function renderActions(ctrl) {
   const s = S();
   const p = ctrl !== null ? s.players[ctrl] : null;
   const main = p && s.phase === 'play' && s.step === 'main';
+  const between = p && s.phase === 'play' && s.step === 'specialBuild';
+  const canBuild = main || between;
   const reason = (ok, why) => (ok ? '' : why);
   const items = [
     {
       k: 'road', label: 'Road', cost: COSTS.road,
-      why: !main ? 'Not now' : reason(p.pieces.road > 0, 'No roads left') || reason(G.canAfford(p.resources, COSTS.road), 'Not enough resources') || reason(G.validRoadSpots(s, p.id).length, 'Nowhere to build'),
+      why: !canBuild ? 'Not now' : reason(p.pieces.road > 0, 'No roads left') || reason(G.canAfford(p.resources, COSTS.road), 'Not enough resources') || reason(G.validRoadSpots(s, p.id).length, 'Nowhere to build'),
       left: p ? p.pieces.road : null,
     },
     {
       k: 'settlement', label: 'Settlement', cost: COSTS.settlement,
-      why: !main ? 'Not now' : reason(p.pieces.settlement > 0, 'No settlements left') || reason(G.canAfford(p.resources, COSTS.settlement), 'Not enough resources') || reason(G.validSettlementSpots(s, p.id).length, 'No legal spot — build roads first'),
+      why: !canBuild ? 'Not now' : reason(p.pieces.settlement > 0, 'No settlements left') || reason(G.canAfford(p.resources, COSTS.settlement), 'Not enough resources') || reason(G.validSettlementSpots(s, p.id).length, 'No legal spot — build roads first'),
       left: p ? p.pieces.settlement : null,
     },
     {
       k: 'city', label: 'City', cost: COSTS.city,
-      why: !main ? 'Not now' : reason(p.pieces.city > 0, 'No cities left') || reason(G.canAfford(p.resources, COSTS.city), 'Not enough resources') || reason(G.validCitySpots(s, p.id).length, 'No settlement to upgrade'),
+      why: !canBuild ? 'Not now' : reason(p.pieces.city > 0, 'No cities left') || reason(G.canAfford(p.resources, COSTS.city), 'Not enough resources') || reason(G.validCitySpots(s, p.id).length, 'No settlement to upgrade'),
       left: p ? p.pieces.city : null,
     },
     {
       k: 'dev', label: 'Card', cost: COSTS.dev,
-      why: !main ? 'Not now' : reason(s.deck.length, 'Deck is empty') || reason(G.canAfford(p.resources, COSTS.dev), 'Not enough resources'),
+      why: !canBuild ? 'Not now' : reason(s.deck.length, 'Deck is empty') || reason(G.canAfford(p.resources, COSTS.dev), 'Not enough resources'),
       left: null,
     },
   ];
@@ -828,8 +879,8 @@ function renderActions(ctrl) {
     ${builds}
     <button class="abtn plain" data-action="trade" ${main ? '' : 'disabled'} title="Trade with the bank, harbors or players">
       <span class="abtn-top">${icon('trade', { size: 17 })}<span>Trade</span></span><span class="abtn-sub">Bank · players</span></button>
-    <button class="abtn end" data-action="end-turn" ${main ? '' : 'disabled'} title="End your turn (E)">
-      <span class="abtn-top"><span>End turn</span>${icon('end', { size: 17 })}</span><span class="abtn-sub"><kbd>E</kbd></span></button>
+    <button class="abtn end" data-action="end-turn" ${canBuild ? '' : 'disabled'} title="${between ? 'Finish building (E)' : 'End your turn (E)'}">
+      <span class="abtn-top"><span>${between ? 'Done' : 'End turn'}</span>${icon('end', { size: 17 })}</span><span class="abtn-sub"><kbd>E</kbd></span></button>
   </div>`;
 }
 
@@ -838,7 +889,8 @@ function renderCover() {
   const who = s.players[actingHuman()];
   const why = s.phase === 'play' && s.step === 'discard'
     ? `A seven was rolled. ${esc(who.name)} must discard.`
-    : s.phase === 'setup' ? 'Place your starting settlement and road.' : 'It’s your turn.';
+    : s.phase === 'setup' ? 'Place your starting settlement and road.'
+      : s.step === 'specialBuild' ? 'Special building phase: you may build before the next turn.' : 'It’s your turn.';
   return `<div class="cover" style="--pc:${who.colorHex}">
     <div class="cover-card">
       <div class="cover-color"></div>
@@ -1009,6 +1061,19 @@ function renderDevModal(m) {
   });
 }
 
+// Your cards, shown while trading, with what the trade on the table would
+// leave you holding.
+function handStrip(p, delta = null) {
+  const cells = RESOURCES.map((r) => {
+    const have = p.resources[r];
+    const d = delta ? delta[r] || 0 : 0;
+    const after = d ? `<span class="hs-after ${d > 0 ? 'up' : 'down'}">${icon('end', { size: 11, strokeWidth: 2 })}${have + d}</span>` : '';
+    return `<div class="hs-cell ${have ? '' : 'zero'}" style="--rc:${RESOURCE_INFO[r].color}" title="${have} ${RESOURCE_INFO[r].label}">
+      ${icon(r, { size: 18 })}<b>${have}</b>${after}</div>`;
+  }).join('');
+  return `<div class="hand-strip"><div class="field-label">Your hand <span class="muted">${G.handTotal(p.resources)} cards</span></div><div class="hs-cells">${cells}</div></div>`;
+}
+
 function renderTrade() {
   const s = S();
   const pid = s.current;
@@ -1035,13 +1100,16 @@ function renderTrade() {
     </div>
     <p class="muted small">Standard rate is 4:1. Settling on a harbor improves it to 3:1, or 2:1 for its resource.</p>`;
     const ready = t.give && t.get && t.give !== t.get;
+    if (ready) body = handStrip(p, { [t.give]: -ratios[t.give], [t.get]: 1 }) + body;
+    else body = handStrip(p) + body;
     foot = `<button class="btn" data-action="close-modal">Done</button>
       <button class="btn primary" data-action="bank-trade" ${ready ? '' : 'disabled'}>${ready ? `Trade ${ratios[t.give]} ${RESOURCE_INFO[t.give].label} for 1 ${RESOURCE_INFO[t.get].label}` : 'Choose resources'}</button>`;
   } else {
     const others = s.players.filter((o) => o.id !== pid);
     const ready = G.handTotal(t.offer) > 0 && G.handTotal(t.want) > 0 && RESOURCES.every((r) => !(t.offer[r] && t.want[r]));
     const offer = s.offer && s.offer.from === pid ? s.offer : null;
-    body = `<div class="offer-grid">
+    const delta = Object.fromEntries(RESOURCES.map((r) => [r, (t.want[r] || 0) - (t.offer[r] || 0)]));
+    body = `${handStrip(p, delta)}<div class="offer-grid">
       <div><div class="field-label">You give</div><div class="steppers">${RESOURCES.map((r) => stepper('offer', r, t.offer[r], p.resources[r])).join('')}</div></div>
       <div><div class="field-label">You want</div><div class="steppers">${RESOURCES.map((r) => stepper('want', r, t.want[r], 9)).join('')}</div></div>
     </div>
@@ -1076,6 +1144,7 @@ function renderOfferPrompt() {
       <div class="bank-arrow">${icon('trade', { size: 22 })}</div>
       <div><div class="field-label">You give ${esc(from.name)}</div><div class="offer-chips">${side(o.get)}</div></div>
     </div>
+    ${handStrip(me, can ? Object.fromEntries(RESOURCES.map((r) => [r, (o.give[r] || 0) - (o.get[r] || 0)])) : null)}
     ${can ? '' : '<p class="muted small">You don’t have the cards they asked for.</p>'}`;
   return modalFrame(`Trade offer from ${esc(from.name)}`, body, {
     foot: `<button class="btn" data-action="offer-reply" data-v="0">Decline</button>
@@ -1086,7 +1155,7 @@ function renderOfferPrompt() {
 function renderRules() {
   const body = `<div class="rules">
     <section><h4>Goal</h4><p>Be the first to reach the target score (10 by default) on your own turn. Settlements are worth 1 point, cities 2, Longest Road and Largest Army 2 each, and Victory Point cards 1.</p></section>
-    <section><h4>Setup</h4><p>In turn order each player places a settlement and a road touching it. Then, in reverse order, everyone places a second settlement and road. The second settlement collects one of each resource around it.</p></section>
+    <section><h4>Setup</h4><p>The first player is drawn at random. In turn order each player places a settlement and a road touching it. Then, in reverse order, everyone places a second settlement and road. The second settlement collects one of each resource around it.</p></section>
     <section><h4>Your turn</h4><p>Roll both dice. Every hex showing that number produces: each adjacent settlement takes 1 resource, each city 2. Hexes under the bandit produce nothing. Then trade and build in any order, and end your turn.</p></section>
     <section><h4>Building</h4><ul>
       <li><b>Road</b> — Lumber + Brick. Must connect to your road or building.</li>
@@ -1098,16 +1167,17 @@ function renderRules() {
     <section><h4>Trading</h4><p>On your turn, after rolling, you may trade with other players on any terms, or with the bank at 4:1. A settlement or city on a harbor improves that to 3:1, or 2:1 for the harbor’s resource.</p></section>
     <section><h4>Development cards</h4><p>Play at most one per turn, at any time during your turn (even before rolling), but not on the turn you bought it. <b>Knight</b>: move the bandit and steal. <b>Road Building</b>: 2 free roads. <b>Year of Plenty</b>: take any 2 resources. <b>Monopoly</b>: take every card of one resource from all players. <b>Victory Point</b>: 1 hidden point.</p></section>
     <section><h4>Awards</h4><p><b>Longest Road</b> goes to the first player with a continuous road of 5+ segments and moves to anyone who builds a longer one. Opponent buildings break a road. <b>Largest Army</b> goes to the first player to play 3 Knights and moves to anyone who plays more.</p></section>
-    <section><h4>Shortcuts</h4><p><kbd>R</kbd> roll · <kbd>E</kbd> end turn · <kbd>Esc</kbd> cancel</p></section>
+    <section><h4>Large island</h4><p>For five or six players: 30 tiles, 11 harbors, 24 of each resource and 34 development cards. After each turn there is a <b>special building phase</b>: every other player, in order, may build or buy a development card (no trading or playing cards) before the next player rolls.</p></section>
+    <section><h4>Lakes</h4><p>Inland lakes take the place of the deserts. Lakes produce nothing, and the bandit starts there. Every corner on a lake shore has a jetty: a settlement or city there trades any resource at 3:1.</p></section>
+    <section><h4>Shortcuts</h4><p><kbd>E</kbd> end turn · <kbd>Esc</kbd> cancel</p></section>
   </div>`;
   return modalFrame('How to play', body, { wide: true });
 }
 
 function renderMenu() {
   const s = S();
-  const seed = s.config.seed ? `<code>${esc(s.config.seed)}</code>` : 'standard layout';
   const body = `<div class="menu-list">
-    <div class="menu-row"><span>Map</span><span>${s.config.shape === 'classic' ? 'Classic' : 'Random'} island · ${seed}</span></div>
+    <div class="menu-row"><span>Map</span><span>${mapLabel(s.config)}</span></div>
     <div class="menu-row"><span>Points to win</span><span>${s.config.target}</span></div>
     <div class="menu-row"><span>Turn timer</span><span>${s.config.turnTime ? timerLabel(s.config.turnTime) : 'Off'}</span></div>
     <div class="menu-row"><span>Sound effects</span>
@@ -1233,7 +1303,7 @@ function update() {
   if (app.screen !== 'game') { renderSetup(); return; }
   const s = S();
   // Clear a build mode that no longer makes sense.
-  if (app.mode && (controller() === null || s.step !== 'main')) app.mode = null;
+  if (app.mode && (controller() === null || !['main', 'specialBuild'].includes(s.step))) app.mode = null;
   if (app.modal && ['trade', 'dev'].includes(app.modal.type) && (controller() === null || !['main', 'preroll'].includes(s.step))) {
     app.modal = null;
     app.trade = null;
@@ -1251,6 +1321,12 @@ function update() {
 function notify() {
   const s = S();
   const v = viewerId();
+  // The first player is drawn at random: say who it is when the game opens.
+  if (!app.firstAnnounced && s.phase === 'setup' && s.setup.index === 0) {
+    app.firstAnnounced = true;
+    const f = s.players[s.current];
+    toast(`${f.id === v ? '<b>You were</b>' : `<b>${esc(f.name)}</b> was`} drawn at random to go first.`);
+  }
   if (s.lastSteal && s.lastSteal.seq > app.lastSeenSteal) {
     app.lastSeenSteal = s.lastSteal.seq;
     const { thief, victim, resource } = s.lastSteal;
@@ -1275,6 +1351,10 @@ function notify() {
     app.lastTurnNotified = s.turn;
     toast('<b>Your turn.</b> Roll the dice.');
     if (document.hidden) document.title = `● Your turn — ${GAME_TITLE}`;
+  }
+  if (app.net && s.phase === 'play' && s.current === app.net.seat && s.step === 'specialBuild' && app.lastTurnNotified !== `b${s.turn}`) {
+    app.lastTurnNotified = `b${s.turn}`;
+    toast('<b>Special building phase.</b> Build now, or press Done.');
   }
 }
 
@@ -1381,7 +1461,16 @@ function timerLabel(sec) {
 }
 
 function turnKey(s) {
-  return s.phase === 'setup' ? `setup-${s.setup.index}` : `turn-${s.turn}`;
+  if (s.phase === 'setup') return `setup-${s.setup.index}`;
+  if (s.step === 'specialBuild') return `turn-${s.turn}-build-${s.current}`;
+  return `turn-${s.turn}`;
+}
+
+const SPECIAL_BUILD_SECONDS = 30;
+
+function turnLimit(s) {
+  const limit = s.config.turnTime;
+  return s.step === 'specialBuild' ? Math.min(limit, SPECIAL_BUILD_SECONDS) : limit;
 }
 
 function syncTimer(s) {
@@ -1393,7 +1482,7 @@ function syncTimer(s) {
   const now = Date.now();
   const key = turnKey(s);
   if (!s.timer || s.timer.key !== key) {
-    s.timer = { key, endsAt: now + limit * 1000, discard: false };
+    s.timer = { key, endsAt: now + turnLimit(s) * 1000, discard: false };
   }
   // Discarding after a seven is other players' move: give them time for it.
   if (s.phase === 'play' && s.step === 'discard' && !s.timer.discard) {
@@ -1413,7 +1502,7 @@ function timerMarkup() {
   const ms = timeLeft(s);
   if (ms === null) return '';
   const sec = Math.ceil(ms / 1000);
-  const frac = Math.min(1, ms / (s.config.turnTime * 1000));
+  const frac = Math.min(1, ms / (turnLimit(s) * 1000));
   return `<span class="timer ${sec <= 10 ? 'low' : ''}" title="Time left this turn" style="--frac:${frac.toFixed(3)}">
     ${icon('clock', { size: 15 })}<b>${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}</b></span>`;
 }
@@ -1450,7 +1539,7 @@ function timeUp() {
       G.log(s, `${s.players[pid].name} ran out of time.`, pid, 'system');
     }
     try {
-      if (s.phase === 'play' && s.step === 'main') G.endTurn(s, pid);
+      if (s.phase === 'play' && ['main', 'specialBuild'].includes(s.step)) G.endTurn(s, pid);
       else if (s.phase === 'play' && s.step === 'preroll') G.rollDice(s, pid);
       else AI.act(s, pid); // setup placement, discard, bandit, steal, free roads
     } catch (e) {
@@ -1789,7 +1878,7 @@ function lobbyView(you) {
     players: c.players.map((p) => ({
       name: p.name, color: p.color, ai: !!p.ai, host: !!p.host, connected: p.remote ? !!p.connected : true,
     })),
-    shape: c.shape, layout: c.layout, seed: c.seed, target: c.target, turnTime: c.turnTime || 0, you,
+    shape: c.shape, layout: c.layout, seed: c.seed, size: c.size || 'standard', lakes: !!c.lakes, target: c.target, turnTime: c.turnTime || 0, you,
   };
 }
 
@@ -1881,7 +1970,7 @@ function hostHello(connId, msg) {
   const c = app.config;
   let idx = c.players.findIndex((p) => p.clientId === cid);
   if (idx < 0) {
-    if (c.players.length >= 4) {
+    if (c.players.length >= maxPlayers(c)) {
       net.room.send(connId, { t: 'reject', reason: 'That room is full.' });
       net.room.drop(connId);
       return;
@@ -2040,6 +2129,7 @@ function clientMessage(msg) {
         app.lastRollId = state.rollId || 0;
         app.resultsDismissed = false;
         app.pieces = null;
+        app.firstAnnounced = false;
       }
       if (app.rolling) app.rolling = null;
       update();
@@ -2173,8 +2263,8 @@ document.addEventListener('keydown', (ev) => {
   const s = S();
   const ctrl = controller();
   if (ctrl === null) return;
-  if (ev.key === 'r' && s.step === 'preroll') animateRoll(ctrl);
-  if (ev.key === 'e' && s.step === 'main') root.querySelector('[data-action="end-turn"]')?.click();
+  // No shortcut for rolling: R sits next to the browser's reload shortcut.
+  if (ev.key === 'e' && ['main', 'specialBuild'].includes(s.step)) root.querySelector('[data-action="end-turn"]')?.click();
 });
 
 // Invite links look like ?join=CODE.

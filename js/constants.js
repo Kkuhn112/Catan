@@ -17,6 +17,7 @@ export const TERRAIN_INFO = {
   fields: { label: 'Fields', resource: 'grain' },
   mountains: { label: 'Mountains', resource: 'ore' },
   desert: { label: 'Desert', resource: null },
+  lake: { label: 'Lake', resource: null },
 };
 
 export const TERRAIN_COUNTS = {
@@ -86,4 +87,32 @@ export const PLAYER_COLORS = [
   { id: 'teal', label: 'Teal', hex: '#1d8a85', ink: '#ffffff' },
 ];
 
-export const DEFAULT_NAMES = ['Ada', 'Bram', 'Cleo', 'Dorian'];
+export const DEFAULT_NAMES = ['Ada', 'Bram', 'Cleo', 'Dorian', 'Esme', 'Felix'];
+
+// The large island seats five or six. It has more tiles, harbors, bank
+// cards and development cards, and adds a special building phase between
+// turns (see endTurn in game.js).
+export const BOARD_SIZES = {
+  standard: {
+    label: 'Standard',
+    tiles: 19,
+    maxPlayers: 4,
+    terrain: TERRAIN_COUNTS,
+    numbers: NUMBER_TOKENS,
+    harbors: HARBOR_TYPES,
+    bank: BANK_SIZE,
+    deck: DEV_DECK,
+  },
+  large: {
+    label: 'Large',
+    tiles: 30,
+    maxPlayers: 6,
+    terrain: { forest: 6, hills: 5, pasture: 6, fields: 6, mountains: 5, desert: 2 },
+    numbers: [2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6, 8, 8, 8, 9, 9, 9, 10, 10, 10, 11, 11, 11, 12, 12],
+    harbors: ['any', 'any', 'any', 'any', 'any', 'lumber', 'brick', 'wool', 'wool', 'grain', 'ore'],
+    bank: 24,
+    deck: { knight: 20, victory: 5, roadBuilding: 3, yearOfPlenty: 3, monopoly: 3 },
+  },
+};
+
+export const boardSpec = (size) => BOARD_SIZES[size] || BOARD_SIZES.standard;

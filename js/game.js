@@ -3,7 +3,7 @@
 // and throws a RuleError with a player-facing message when it is not allowed.
 
 import {
-  RESOURCES, RESOURCE_INFO, TERRAIN_INFO, COSTS, PIECES, BANK_SIZE, DEV_DECK, DEV_INFO, PIPS, PLAYER_COLORS,
+  RESOURCES, RESOURCE_INFO, TERRAIN_INFO, COSTS, PIECES, DEV_INFO, PIPS, PLAYER_COLORS, boardSpec,
 } from './constants.js';
 import { generateBoard } from './board.js';
 import { mathRng } from './rng.js';
@@ -31,11 +31,16 @@ function formatHand(hand) {
  * @param {'standard'|'random'} [config.layout]
  * @param {string} [config.seed]
  * @param {number} [config.target]
+ * @param {'standard'|'large'} [config.size]
+ * @param {boolean} [config.lakes]
+ * @param {number} [config.firstPlayer] seat that starts; drawn at random if omitted
  */
 export function createGame(config, rng = mathRng) {
-  const board = generateBoard({ shape: config.shape, layout: config.layout, seed: config.seed });
+  const board = generateBoard({ shape: config.shape, layout: config.layout, seed: config.seed, size: config.size, lakes: config.lakes });
+  const spec = boardSpec(board.size);
+  if (config.players.length > spec.maxPlayers) throw new RuleError(`This island seats at most ${spec.maxPlayers} players.`);
   const deck = [];
-  for (const [type, n] of Object.entries(DEV_DECK)) for (let i = 0; i < n; i++) deck.push(type);
+  for (const [type, n] of Object.entries(spec.deck)) for (let i = 0; i < n; i++) deck.push(type);
   rng.shuffle(deck);
 
   const players = config.players.map((p, id) => ({
@@ -51,15 +56,22 @@ export function createGame(config, rng = mathRng) {
     pieces: { ...PIECES },
     roadLength: 0,
   }));
-  const order = [...players.keys(), ...[...players.keys()].reverse()];
+  // The first player is drawn at random; play then goes round the table.
+  const n = players.length;
+  const first = Number.isInteger(config.firstPlayer) && config.firstPlayer >= 0 && config.firstPlayer < n
+    ? config.firstPlayer : rng.int(n);
+  const round = Array.from({ length: n }, (_, i) => (first + i) % n);
+  const order = [...round, ...round.slice().reverse()];
 
-  const robber = board.hexes.find((h) => h.terrain === 'desert').id;
+  const robber = board.hexes.find((h) => h.terrain === 'desert' || h.terrain === 'lake').id;
   const state = {
     version: 1,
     config: {
       shape: board.shape,
       layout: board.layout,
       seed: board.seed,
+      size: board.size,
+      lakes: board.lakeMode,
       target: config.target || 10,
       turnTime: Math.max(0, Number(config.turnTime) || 0), // seconds per turn, 0 = untimed
     },
@@ -68,7 +80,7 @@ export function createGame(config, rng = mathRng) {
     buildings: {}, // vertexId -> { player, type: 'settlement'|'city' }
     roads: {}, // edgeId -> playerId
     robber,
-    bank: Object.fromEntries(RESOURCES.map((r) => [r, BANK_SIZE])),
+    bank: Object.fromEntries(RESOURCES.map((r) => [r, spec.bank])),
     deck,
     phase: 'setup', // setup | play | over
     step: 'settlement', // setup: settlement|road ; play: preroll|discard|robber|steal|main|roadBuilding
@@ -81,6 +93,7 @@ export function createGame(config, rng = mathRng) {
     stealFrom: [],
     resume: null,
     freeRoads: 0,
+    specialBuild: null, // { from, queue } between turns with five or six players
     longestRoad: null,
     largestArmy: null,
     winner: null,
@@ -88,7 +101,7 @@ export function createGame(config, rng = mathRng) {
     log: [],
     seq: 0,
   };
-  log(state, `${players[order[0]].name} places first. Each player places a settlement and a road, then again in reverse order.`, null, 'system');
+  log(state, `${players[first].name} is drawn to go first. Each player places a settlement and a road, then again in reverse order.`, first, 'system');
   return state;
 }
 
@@ -250,7 +263,8 @@ function updateLargestArmy(state, pid) {
 }
 
 function checkWinner(state) {
-  if (state.phase !== 'play') return;
+  // Points built in the special building phase count from your own turn.
+  if (state.phase !== 'play' || state.step === 'specialBuild') return;
   const pid = state.current;
   const vp = victoryPoints(state, pid);
   if (vp >= state.config.target) {
@@ -271,6 +285,7 @@ function requireTurn(state, pid, steps) {
       steal: 'Choose who to steal from first.',
       roadBuilding: 'Place your free roads first.',
       main: 'You have already rolled.',
+      specialBuild: 'Between turns you can only build or buy development cards.',
     }[state.step];
     fail(hint || 'You cannot do that right now.');
   }
@@ -472,7 +487,7 @@ export function steal(state, pid, targetId, internal = false, rng = mathRng) {
 
 export function buildRoad(state, pid, eid) {
   const free = state.phase === 'play' && state.step === 'roadBuilding';
-  requireTurn(state, pid, free ? ['roadBuilding'] : ['main']);
+  requireTurn(state, pid, free ? ['roadBuilding'] : ['main', 'specialBuild']);
   const p = state.players[pid];
   if (p.pieces.road <= 0) fail('You have no roads left.');
   if (!free && !canAfford(p.resources, COSTS.road)) fail('A road costs 1 Lumber and 1 Brick.');
@@ -494,7 +509,7 @@ export function buildRoad(state, pid, eid) {
 }
 
 export function buildSettlement(state, pid, vid) {
-  requireTurn(state, pid, ['main']);
+  requireTurn(state, pid, ['main', 'specialBuild']);
   const p = state.players[pid];
   if (p.pieces.settlement <= 0) fail('You have no settlements left. Upgrade one to a city.');
   if (!canAfford(p.resources, COSTS.settlement)) fail('A settlement costs 1 Lumber, Brick, Wool and Grain.');
@@ -510,7 +525,7 @@ export function buildSettlement(state, pid, vid) {
 }
 
 export function buildCity(state, pid, vid) {
-  requireTurn(state, pid, ['main']);
+  requireTurn(state, pid, ['main', 'specialBuild']);
   const p = state.players[pid];
   if (p.pieces.city <= 0) fail('You have no cities left.');
   if (!canAfford(p.resources, COSTS.city)) fail('A city costs 2 Grain and 3 Ore.');
@@ -524,7 +539,7 @@ export function buildCity(state, pid, vid) {
 }
 
 export function buyDevCard(state, pid) {
-  requireTurn(state, pid, ['main']);
+  requireTurn(state, pid, ['main', 'specialBuild']);
   const p = state.players[pid];
   if (!state.deck.length) fail('The development deck is empty.');
   if (!canAfford(p.resources, COSTS.dev)) fail('A development card costs 1 Wool, Grain and Ore.');
@@ -729,9 +744,31 @@ export function skipFreeRoads(state, pid) {
 // ---------------------------------------------------------------------------
 // Turn flow
 
+/** Five or six players build between turns, so nobody waits too long. */
+export function usesSpecialBuild(state) {
+  return state.players.length >= 5;
+}
+
 export function endTurn(state, pid) {
-  requireTurn(state, pid, ['main']);
-  state.current = (state.current + 1) % state.players.length;
+  requireTurn(state, pid, ['main', 'specialBuild']);
+  const n = state.players.length;
+  state.offer = null;
+  if (state.step === 'main' && usesSpecialBuild(state)) {
+    // Special building phase: each other player in turn may build or buy.
+    state.specialBuild = { from: pid, queue: Array.from({ length: n - 1 }, (_, i) => (pid + 1 + i) % n) };
+    log(state, 'Special building phase: the other players may build in turn.', null, 'system');
+  }
+  if (state.specialBuild) {
+    const next = state.specialBuild.queue.shift();
+    if (next !== undefined) {
+      state.current = next;
+      state.step = 'specialBuild';
+      return;
+    }
+    state.current = state.specialBuild.from;
+    state.specialBuild = null;
+  }
+  state.current = (state.current + 1) % n;
   state.turn++;
   state.step = 'preroll';
   state.devPlayed = false;
