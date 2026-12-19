@@ -94,6 +94,9 @@ export function createGame(config, rng = mathRng) {
     resume: null,
     freeRoads: 0,
     specialBuild: null, // { from, queue } between turns with five or six players
+    duel: null, // { id, a, b, startAt, bot } while two players duel
+    duelTurn: 0, // the last turn a duel was fought, one per turn
+    lastDuel: null, // { seq, winner, loser, resource } for the result toast
     longestRoad: null,
     largestArmy: null,
     winner: null,
@@ -277,6 +280,7 @@ function checkWinner(state) {
 function requireTurn(state, pid, steps) {
   if (state.phase !== 'play') fail('The game is not in progress.');
   if (state.current !== pid) fail("It's not your turn.");
+  if (state.duel) fail('Wait for the duel to finish.');
   if (steps && !steps.includes(state.step)) {
     const hint = {
       preroll: 'Roll the dice first.',
@@ -726,6 +730,7 @@ export function redactFor(state, seat) {
       p.dev = p.dev.map((c) => ({ type: 'hidden', turn: c.turn }));
     }
     if (copy.lastSteal && copy.lastSteal.thief !== seat && copy.lastSteal.victim !== seat) copy.lastSteal.resource = null;
+    if (copy.lastDuel && copy.lastDuel.winner !== seat && copy.lastDuel.loser !== seat) copy.lastDuel.resource = null;
   } else {
     for (const p of copy.players) delete p.clientId;
   }
@@ -743,6 +748,50 @@ export function skipFreeRoads(state, pid) {
   state.freeRoads = 0;
   state.step = state.resume || 'main';
   state.resume = null;
+}
+
+// ---------------------------------------------------------------------------
+// Duels
+//
+// Once a turn, during the main step, the player whose turn it is can challenge
+// another player to a short pistol duel (played in js/duel.js). The winner takes
+// one random resource card from the loser; a draw changes nothing.
+
+export const DUEL_COUNTDOWN_MS = 3000;
+export const DUEL_FIGHT_MS = 15000;
+
+export function startDuel(state, pid, target, { now = Date.now(), bot = false } = {}) {
+  requireTurn(state, pid, ['main']);
+  if (state.duelTurn === state.turn) fail('You can only fight one duel a turn.');
+  if (target === pid || !state.players[target]) fail('Choose another player to duel.');
+  state.offer = null;
+  state.duel = { id: state.seq + 1, a: pid, b: target, startAt: now, bot: !!bot };
+  state.duelTurn = state.turn;
+  log(state, `${state.players[pid].name} challenges ${state.players[target].name} to a duel.`, pid, 'system');
+}
+
+/** Settle the duel: `winner` is a seat, or null for a draw. */
+export function resolveDuel(state, winner, rng = mathRng) {
+  const d = state.duel;
+  if (!d) return;
+  state.duel = null;
+  if (winner !== d.a && winner !== d.b) {
+    log(state, `The duel between ${state.players[d.a].name} and ${state.players[d.b].name} ends in a draw.`, null, 'system');
+    state.lastDuel = { seq: state.seq + 1, winner: null, loser: null, a: d.a, b: d.b, resource: null };
+    return;
+  }
+  const loser = winner === d.a ? d.b : d.a;
+  const from = state.players[loser];
+  const pool = [];
+  for (const r of RESOURCES) for (let i = 0; i < from.resources[r]; i++) pool.push(r);
+  let resource = null;
+  if (pool.length) {
+    resource = pool[rng.int(pool.length)];
+    from.resources[resource]--;
+    state.players[winner].resources[resource]++;
+  }
+  state.lastDuel = { seq: state.seq + 1, winner, loser, a: d.a, b: d.b, resource };
+  log(state, `${state.players[winner].name} wins the duel${resource ? ` and takes a card from ${from.name}` : ''}.`, winner, 'system');
 }
 
 // ---------------------------------------------------------------------------
@@ -784,7 +833,7 @@ export function endTurn(state, pid) {
 
 /** Who needs to act next. Returns player ids. */
 export function pendingActors(state) {
-  if (state.phase === 'over') return [];
+  if (state.phase === 'over' || state.duel) return [];
   if (state.phase === 'play' && state.step === 'discard') return Object.keys(state.discards).map(Number);
   return [state.current];
 }

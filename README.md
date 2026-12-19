@@ -18,6 +18,7 @@ A browser board game of island settlement, trading and building for 2–4 player
 - **Hot-seat play:** with several humans on one device, a handoff screen hides each hand until its owner takes the device, including for discards on someone else's turn.
 - **Turn timer (optional):** 60 seconds, 90 seconds or 2 minutes a turn. When time runs out, the game finishes the turn for that player: it places setup pieces, rolls, discards, moves the bandit, then ends the turn. Players get at least 20 seconds to discard after a 7.
 - **Board feel:** three-quarter-view settlements and cities in each player's colour, roads that draw out from your network, buildings that drop into place, soft wooden placement sounds, and a harbor bell with a rising horn call when your turn begins. All sounds are generated in the browser. The speaker button in the top bar mutes them.
+- **Duels:** once a turn, after rolling, the **Duel** button in the trade window starts a 15-second first-person pistol fight with another player, played as board-game pawns in a small yard with a crate in the middle. The pistol is slow: three body shots or one headshot wins, and the winner takes one random resource card from the loser. A draw changes nothing. Everyone else in an online game watches live. Against a computer, or a player who is offline, you face a bot. Mouse sensitivity defaults to 0.40 (the scale most shooters use) and can be changed with <kbd>[</kbd> <kbd>]</kbd> during a duel or in the menu. The duel is drawn with a small WebGL renderer (`js/duel.js`), with no libraries.
 - **Autosave:** the game is saved in the browser after every move, so you can close the tab and resume.
 - Runs from static files. No build step, server or dependencies.
 
@@ -72,7 +73,8 @@ To try online play without internet access, run a local PeerJS server (`npx peer
 | `js/ai.js` | Computer players |
 | `js/render.js` | SVG board renderer |
 | `js/icons.js` | Resource and UI icons |
-| `js/sound.js` | Synthesized placement sounds (Web Audio, no audio files) |
+| `js/sound.js` | Synthesized sounds (Web Audio, no audio files) |
+| `js/duel.js` | The duel: first-person pistol fight drawn with plain WebGL |
 | `js/main.js` | Screens, dialogs, input, turn flow and the online host/client protocol |
 | `js/net.js` | Peer-to-peer connections (rooms, joining, reconnecting) |
 | `js/vendor/peerjs.min.js` | PeerJS 1.5.4 (MIT), bundled so the game needs no CDN |
