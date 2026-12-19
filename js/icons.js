@@ -30,6 +30,8 @@ const PATHS = {
   knight: `
     <path d="M12 3 5 6v5.5c0 4.4 3 8 7 9.5 4-1.5 7-5.1 7-9.5V6z" fill="currentColor" fill-opacity=".16"/>
     <path d="M12 3 5 6v5.5c0 4.4 3 8 7 9.5 4-1.5 7-5.1 7-9.5V6zM12 7.5v9M8.5 11h7"/>`,
+  ship: `<path d="M3 15h18l-3 4H6z"/><path d="M12 3v12M12 4l6 9h-6M12 6l-5 7h5"/>`,
+  island: `<path d="M5 16c1.5-4 4-6.5 7-6.5s5.5 2.5 7 6.5z" fill="currentColor" fill-opacity=".18"/><path d="M5 16c1.5-4 4-6.5 7-6.5s5.5 2.5 7 6.5M12 9.5V4l4 2-4 2M3 19.5c1.5-1 3-1 4.5 0s3 1 4.5 0 3-1 4.5 0 3 1 4.5 0"/>`,
   road: `<path d="M4 18 20 6" stroke-width="4"/>`,
   trophy: `
     <path d="M7 4h10v5a5 5 0 0 1-10 0z" fill="currentColor" fill-opacity=".16"/>

@@ -2,7 +2,7 @@
 // vertex/edge graph that the rules engine works on.
 
 import { createRng } from './rng.js';
-import { PIPS, boardSpec } from './constants.js';
+import { PIPS, boardSpec, SEA_SPEC } from './constants.js';
 
 export const SQRT3 = Math.sqrt(3);
 const DIRS = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
@@ -174,8 +174,8 @@ function buildGraph(cells) {
 }
 
 // Coastal edges ordered as one continuous walk around the island.
-function coastline(board) {
-  const coastal = board.edges.filter((e) => e.hexes.length === 1);
+function coastline(board, keep = null) {
+  const coastal = board.edges.filter((e) => e.hexes.length === 1 && (!keep || keep(e)));
   if (!coastal.length) return [];
   const isCoastal = new Set(coastal.map((e) => e.id));
   // Start at the top-most edge for a stable order.
@@ -292,8 +292,8 @@ const STANDARD_HARBORS = {
   large: ['any', 'grain', 'ore', 'any', 'wool', 'any', 'wool', 'any', 'brick', 'any', 'lumber'],
 };
 
-function assignHarbors(board, rng, shuffleTypes, spec, size) {
-  const coast = coastline(board);
+function assignHarbors(board, rng, shuffleTypes, spec, size, keep = null) {
+  const coast = coastline(board, keep);
   // A fixed, evenly mixed order for the standard layout.
   const types = shuffleTypes ? rng.shuffle(spec.harbors.slice()) : STANDARD_HARBORS[size].slice();
   const count = types.length;
@@ -391,6 +391,7 @@ function waterRing(hexes) {
  * @param {boolean} [opts.lakes] turn the deserts into inland lakes
  */
 export function generateBoard(opts = {}) {
+  if (opts.seas) return generateSeaBoard(opts);
   const shape = opts.shape === 'random' ? 'random' : 'classic';
   const layout = shape === 'classic' && opts.layout === 'standard' ? 'standard' : 'random';
   const size = opts.size === 'large' ? 'large' : 'standard';
@@ -422,5 +423,183 @@ export function generateBoard(opts = {}) {
   board.size = size;
   board.lakeMode = lakes;
   board.seed = layout === 'standard' ? null : seed;
+  return board;
+}
+
+// ---------------------------------------------------------------------------
+// Island seas
+//
+// A main island where everyone starts, and a few small islands across the
+// water that can only be reached by ship. Sea hexes are part of the graph so
+// ships can sail along their edges and the pirate can stand on them; they are
+// kept apart from the land hexes: `board.hexes` holds land only, and
+// `board.seas` the water. Every vertex and edge lists its land hexes in
+// `hexes` and its sea hexes in `seas`.
+
+const hexDist = (a, b) => (Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[0] + a[1] - b[0] - b[1])) / 2;
+
+// Grow a blob of `count` cells from `start`, only into cells `ok` allows.
+function growBlob(rng, start, count, ok) {
+  const set = new Set([cellKey(...start)]);
+  const cells = [start];
+  while (cells.length < count) {
+    const options = [];
+    let total = 0;
+    const seen = new Set();
+    for (const [q, r] of cells) {
+      for (const [nq, nr] of neighbors(q, r)) {
+        const k = cellKey(nq, nr);
+        if (set.has(k) || seen.has(k) || !ok(nq, nr)) continue;
+        seen.add(k);
+        const touching = neighbors(nq, nr).filter(([a, b]) => set.has(cellKey(a, b))).length;
+        const weight = touching === 1 ? 1 : touching === 2 ? 5 : 9;
+        options.push({ q: nq, r: nr, weight });
+        total += weight;
+      }
+    }
+    if (!options.length) return null;
+    let roll = rng.next() * total;
+    let chosen = options[options.length - 1];
+    for (const o of options) {
+      roll -= o.weight;
+      if (roll <= 0) { chosen = o; break; }
+    }
+    set.add(cellKey(chosen.q, chosen.r));
+    cells.push([chosen.q, chosen.r]);
+  }
+  return cells;
+}
+
+function seaLayout(rng) {
+  const mainCount = Object.values(SEA_SPEC.mainIsland).reduce((a, b) => a + b, 0);
+  for (let attempt = 0; attempt < 400; attempt++) {
+    const main = growBlob(rng, [0, 0], mainCount, (q, r) => hexDist([q, r], [0, 0]) <= 3);
+    if (!main || hasEnclosedWater(new Set(main.map((c) => cellKey(...c))))) continue;
+    const islands = [];
+    const taken = () => [main, ...islands].flat();
+    // Each small island lies one or two sea hexes off the main island and at
+    // least one sea hex from every other island. Seeds are spread around.
+    let ok = true;
+    for (const size of SEA_SPEC.smallIslands) {
+      const others = taken();
+      const candidates = [];
+      for (let q = -6; q <= 6; q++) {
+        for (let r = -6; r <= 6; r++) {
+          const c = [q, r];
+          if (hexDist(c, [0, 0]) > 6) continue;
+          const dMain = Math.min(...main.map((m) => hexDist(c, m)));
+          if (dMain < 2 || dMain > 3) continue;
+          if (islands.some((isl) => isl.some((m) => hexDist(c, m) < 2))) continue;
+          const spread = islands.length ? Math.min(...islands.flat().map((m) => hexDist(c, m))) : 3;
+          candidates.push({ c, score: spread + rng.next() * 2.5 });
+        }
+      }
+      if (!candidates.length) { ok = false; break; }
+      candidates.sort((a, b) => b.score - a.score);
+      const seed = candidates[0].c;
+      const blob = growBlob(rng, seed, size, (q, r) => {
+        const c = [q, r];
+        if (hexDist(c, [0, 0]) > 6) return false;
+        if (main.some((m) => hexDist(c, m) < 2)) return false;
+        return islands.every((isl) => isl.every((m) => hexDist(c, m) >= 2));
+      });
+      if (!blob) { ok = false; break; }
+      void others;
+      islands.push(blob);
+    }
+    if (!ok) continue;
+    return { main, islands };
+  }
+  throw new Error('Could not lay out the islands.');
+}
+
+function assignIslandTerrain(group, rng, counts) {
+  const pool = [];
+  for (const [t, n] of Object.entries(counts)) for (let i = 0; i < n; i++) pool.push(t);
+  const keys = new Map(group.map((h) => [cellKey(h.q, h.r), h]));
+  let best = null;
+  let bestScore = Infinity;
+  for (let attempt = 0; attempt < 80; attempt++) {
+    const tiles = rng.shuffle(pool.slice());
+    const by = new Map(group.map((h, i) => [h, tiles[i]]));
+    let score = 0;
+    for (const h of group) {
+      for (const [q, r] of neighbors(h.q, h.r)) {
+        const o = keys.get(cellKey(q, r));
+        if (o && o.id > h.id && by.get(o) === by.get(h)) score += by.get(h) === 'gold' ? 5 : 1;
+      }
+    }
+    // The desert sits inland, not on the main island's coast.
+    const desert = group.find((h) => by.get(h) === 'desert');
+    if (desert && neighbors(desert.q, desert.r).some(([q, r]) => !keys.has(cellKey(q, r)))) score += 0.5;
+    if (score < bestScore) { bestScore = score; best = by; if (score === 0) break; }
+  }
+  for (const h of group) h.terrain = best.get(h);
+}
+
+export function generateSeaBoard(opts = {}) {
+  const seed = String(opts.seed || 'HEXHAVEN');
+  const rng = createRng(`seas:${seed}`);
+  const { main, islands } = seaLayout(rng);
+  const land = [...main, ...islands.flat()];
+  const landSet = new Set(land.map((c) => cellKey(...c)));
+  const seaCells = new Map();
+  for (const [q, r] of land) {
+    for (const [nq, nr] of neighbors(q, r)) {
+      const k = cellKey(nq, nr);
+      if (!landSet.has(k)) seaCells.set(k, [nq, nr]);
+    }
+  }
+  // Fill any sea pocket the ring left open between islands, so ships can
+  // always sail from one island to the next.
+  for (const [q, r] of [...seaCells.values()]) {
+    for (const [nq, nr] of neighbors(q, r)) {
+      const k = cellKey(nq, nr);
+      if (landSet.has(k) || seaCells.has(k)) continue;
+      const seaNear = neighbors(nq, nr).filter(([a, b]) => seaCells.has(cellKey(a, b)) || landSet.has(cellKey(a, b))).length;
+      if (seaNear >= 4) seaCells.set(k, [nq, nr]);
+    }
+  }
+  const L = land.length;
+  const full = buildGraph([...land, ...seaCells.values()]);
+  const board = { hexes: full.hexes.slice(0, L), vertices: full.vertices, edges: full.edges };
+  board.seas = full.hexes.slice(L).map((h, i) => ({ ...h, id: i, terrain: 'sea' }));
+  for (const x of [...board.vertices, ...board.edges]) {
+    x.seas = x.hexes.filter((id) => id >= L).map((id) => id - L);
+    x.hexes = x.hexes.filter((id) => id < L);
+  }
+  // Islands: 0 is the main island.
+  const islandOf = new Map();
+  main.forEach((c) => islandOf.set(cellKey(...c), 0));
+  islands.forEach((isl, i) => isl.forEach((c) => islandOf.set(cellKey(...c), i + 1)));
+  for (const h of board.hexes) h.island = islandOf.get(cellKey(h.q, h.r));
+  const mainHexes = board.hexes.filter((h) => h.island === 0);
+  const smallHexes = board.hexes.filter((h) => h.island > 0);
+  assignIslandTerrain(mainHexes, rng, SEA_SPEC.mainIsland);
+  assignIslandTerrain(smallHexes, rng, SEA_SPEC.smallTerrain);
+  const adj = hexAdjacency(board.hexes);
+  assignNumbers(board.hexes, adj, rng, SEA_SPEC);
+  // Harbors ring the main island only.
+  board.harbors = assignHarbors(board, rng, true, SEA_SPEC, 'standard', (e) => board.hexes[e.hexes[0]].island === 0);
+  board.lakes = [];
+  board.water = board.seas.map((h) => ({ q: h.q, r: h.r, x: h.x, y: h.y }));
+  board.hexAdj = adj;
+  // The pirate starts far out at sea, away from the main island.
+  let pirate = 0;
+  let far = -1;
+  for (const h of board.seas) {
+    const d = Math.min(...main.map((m) => hexDist([h.q, h.r], m)));
+    const landNear = neighbors(h.q, h.r).filter(([q, r]) => landSet.has(cellKey(q, r))).length;
+    const score = d * 10 - landNear;
+    if (score > far) { far = score; pirate = h.id; }
+  }
+  board.pirateStart = pirate;
+  board.islandCount = islands.length + 1;
+  board.sea = true;
+  board.shape = 'islands';
+  board.layout = 'random';
+  board.size = 'standard';
+  board.lakeMode = false;
+  board.seed = seed;
   return board;
 }

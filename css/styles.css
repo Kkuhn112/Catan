@@ -258,6 +258,10 @@ input:disabled { background: var(--paper-2); color: var(--ink-3); }
 .edge-target .mark { stroke: rgba(255, 255, 255, 0.75); stroke-width: 8; stroke-linecap: round; stroke-dasharray: 2 12; animation: dash 1s linear infinite; }
 .edge-target:hover .mark { stroke: var(--c); stroke-dasharray: none; stroke-width: 11; }
 .hex-target { fill: rgba(255, 255, 255, 0); stroke: rgba(255, 255, 255, 0.55); stroke-width: 3; stroke-dasharray: 6 8; }
+.sea-target { stroke: rgba(255, 255, 255, 0.7); }
+.ship-mark { fill: none; stroke: #fff; stroke-width: 2.5; stroke-dasharray: 5 5; }
+.piece-toggle { display: inline-flex; margin-left: 8px; vertical-align: middle; }
+.piece-toggle button { display: inline-flex; align-items: center; gap: 5px; }
 .hex-target:hover { fill: rgba(20, 22, 26, 0.28); stroke: #fff; stroke-dasharray: none; }
 @keyframes pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.18); } }
 @keyframes dash { to { stroke-dashoffset: -14; } }
@@ -378,6 +382,10 @@ input:disabled { background: var(--paper-2); color: var(--ink-3); }
   display: grid; grid-template-columns: repeat(3, 92px); grid-template-rows: 1fr 1fr; gap: 6px;
   margin-left: auto; padding-left: 14px; border-left: 1px solid var(--line);
 }
+.actions.sea { grid-template-columns: repeat(4, 76px); padding-left: 10px; gap: 5px; }
+.actions.sea .abtn { padding: 6px 6px; }
+.actions.sea .abtn-top { font-size: 11.5px; gap: 4px; }
+.actions.sea .abtn-top .icon { flex: none; }
 .abtn {
   display: flex; flex-direction: column; justify-content: space-between; gap: 5px; align-items: flex-start;
   padding: 7px 8px; border-radius: 8px; border: 1px solid var(--line); background: #fff; text-align: left;
@@ -544,6 +552,7 @@ input:disabled { background: var(--paper-2); color: var(--ink-3); }
   .rcard { width: 50px; height: 76px; }
   .rcard-foot { font-size: 8.5px; letter-spacing: 0.01em; }
   .actions { grid-template-columns: repeat(3, 86px); padding-left: 12px; }
+  .actions.sea { grid-template-columns: repeat(4, 70px); }
   .abtn { padding: 6px 7px; }
   .abtn-top { font-size: 12px; }
   .abtn:not(.end):not(.plain) .abtn-top .icon { display: none; }
@@ -563,6 +572,7 @@ input:disabled { background: var(--paper-2); color: var(--ink-3); }
   .pcard { min-width: 210px; }
   .dock { flex-wrap: wrap; }
   .actions { margin-left: 0; padding-left: 0; border-left: 0; width: 100%; grid-template-columns: repeat(3, 1fr); }
+  .actions.sea { grid-template-columns: repeat(4, 1fr); }
   .abtn:not(.end):not(.plain) .abtn-top .icon { display: block; }
   .devs { min-width: 230px; }
   .side { display: grid; grid-template-columns: 1fr 1fr; }
@@ -735,3 +745,26 @@ input:disabled { background: var(--paper-2); color: var(--ink-3); }
   padding: 7px 12px; border-radius: 8px; background: rgba(22, 26, 29, 0.66); font-size: 12.5px;
 }
 .duel-help kbd { color: var(--ink); }
+
+/* Development card swaps ------------------------------------------------ */
+.swap-intro p { margin: 0 0 6px; }
+.swap-intro ul { margin: 0 0 12px; padding-left: 18px; }
+.swap-path { display: flex; gap: 6px; list-style: none; padding: 0; margin: 0 0 14px; }
+.swap-path li {
+  flex: 1; display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 8px;
+  border: 1px solid var(--line); background: #fff; color: var(--ink-3); font-size: 13px;
+}
+.swap-path li b {
+  width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 11px;
+  background: var(--line); color: var(--ink-2);
+}
+.swap-path li.now { border-color: var(--ink); color: var(--ink); font-weight: 600; }
+.swap-path li.now b { background: var(--ink); color: #fff; }
+.swap-path li.done { color: var(--ink-2); }
+.swap-path li.done b { background: #3f8f5a; color: #fff; }
+.swap-card {
+  display: inline-flex; align-items: center; padding: 6px 10px; border-radius: 6px; margin-right: 6px;
+  background: linear-gradient(160deg, #3b4148, #23282d); color: #fff; font-size: 13px; font-weight: 600;
+}
+.actions.sea .abtn .abtn-top .icon { display: none; }
+.actions.sea .abtn-top > span { overflow: hidden; text-overflow: ellipsis; }
