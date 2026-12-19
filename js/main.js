@@ -11,6 +11,7 @@ import { play as playSound, setSoundEnabled, unlockAudio } from './sound.js';
 import { renderBoard } from './render.js';
 import { icon } from './icons.js';
 import { openDuel, FIRE_MS } from './duel.js';
+import { initBoardView, applyBoardView, zoomControls } from './view.js';
 import { HostRoom, ClientLink, newRoomCode, normaliseCode, clientId as getClientId, describeError, brokerParam } from './net.js';
 
 const SAVE_KEY = 'hexhaven.save.v1';
@@ -764,6 +765,7 @@ function renderGame() {
       <div class="board-holder ${Object.keys(targets).length ? 'interactive' : ''}">
         ${renderBoard(s.board, s, { targets, targetColor: cur.colorHex, production: s.lastProduction, fresh: freshPieces(s), shipMarks: app.mode === 'move-ship' && app.moveFrom !== null && app.moveFrom !== undefined ? new Set([app.moveFrom]) : null })}
       </div>
+      ${zoomControls()}
     </main>
 
     <aside class="side">
@@ -778,6 +780,7 @@ function renderGame() {
   ${app.net && app.net.status === 'lost' ? renderLostCover() : ''}
   ${renderModal()}`;
 
+  applyBoardView();
   const logEl = root.querySelector('.log-list');
   if (logEl) logEl.scrollTop = logEl.scrollHeight;
   if ((s.rollId || 0) !== app.lastRollId) {
@@ -1405,7 +1408,8 @@ function renderRules() {
       <li><b>New islands</b> — Your first settlement on each small island is worth 2 extra points.</li>
       <li><b>Longest Trade Route</b> — Replaces Longest Road. Roads and ships both count.</li>
       <li>In setup, a coastal settlement can take a ship instead of a road. Road Building can place ships.</li></ul></section>
-    <section><h4>Shortcuts</h4><p><kbd>E</kbd> end turn · <kbd>Esc</kbd> cancel</p></section>
+    <section><h4>Moving around the map</h4><p>Scroll to zoom in on the spot under the pointer. Hold the scroll wheel and drag to move the map; once zoomed in, dragging with the left button works too. On a touch screen, pinch to zoom. The buttons at the bottom right of the map zoom in and out, and <b>Fit</b> shows the whole board again.</p></section>
+    <section><h4>Shortcuts</h4><p><kbd>E</kbd> end turn · <kbd>Esc</kbd> cancel · <kbd>+</kbd> <kbd>−</kbd> zoom · <kbd>0</kbd> fit the board</p></section>
   </div>`;
   return modalFrame('How to play', body, { wide: true });
 }
@@ -2804,6 +2808,7 @@ if (joinParam) {
   app.setupMode = 'online';
   app.joinCode = joinParam;
 }
+initBoardView();
 setSoundEnabled(prefs.sound);
 // Audio can only start after the player interacts with the page.
 document.addEventListener('pointerdown', unlockAudio, { capture: true });
