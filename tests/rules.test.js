@@ -383,3 +383,45 @@ test('computer players accept gifts', async () => {
   const s = playState(2);
   assert.equal(AI.evaluateOffer(s, 1, { grain: 1 }, {}, 0), true);
 });
+
+test('duels: once a turn after rolling; the winner takes a random card', () => {
+  const s = playState(3);
+  s.step = 'preroll';
+  assert.throws(() => G.startDuel(s, s.current, 1), /Roll the dice first/);
+  s.step = 'main';
+  const a = s.current;
+  const b = (a + 1) % 3;
+  assert.throws(() => G.startDuel(s, a, a), G.RuleError);
+  for (const r of RESOURCES) { s.players[a].resources[r] = 0; s.players[b].resources[r] = 0; }
+  s.players[b].resources.ore = 2;
+  G.startDuel(s, a, b, { now: 1000 });
+  assert.deepEqual([s.duel.a, s.duel.b, s.duel.startAt], [a, b, 1000]);
+  assert.deepEqual(G.pendingActors(s), [], 'nobody acts during a duel');
+  assert.throws(() => G.endTurn(s, a), /duel/);
+  G.resolveDuel(s, a);
+  assert.equal(s.duel, null);
+  assert.equal(s.players[a].resources.ore, 1);
+  assert.equal(s.players[b].resources.ore, 1);
+  assert.deepEqual([s.lastDuel.winner, s.lastDuel.loser, s.lastDuel.resource], [a, b, 'ore']);
+  assert.throws(() => G.startDuel(s, a, b), /one duel a turn/);
+  const other = G.redactFor(s, (a + 2) % 3);
+  assert.equal(other.lastDuel.resource, null, 'bystanders do not see the card');
+  G.endTurn(s, a);
+});
+
+test('duels: a draw changes nothing, and losing with no cards costs nothing', () => {
+  const s = playState(2);
+  s.step = 'main';
+  const a = s.current;
+  const b = 1 - a;
+  const before = JSON.stringify(s.players.map((p) => p.resources));
+  G.startDuel(s, a, b);
+  G.resolveDuel(s, null);
+  assert.equal(JSON.stringify(s.players.map((p) => p.resources)), before);
+  s.turn++;
+  for (const r of RESOURCES) s.players[a].resources[r] = 0;
+  G.startDuel(s, a, b);
+  G.resolveDuel(s, b);
+  assert.equal(s.lastDuel.resource, null);
+  assert.equal(s.lastDuel.winner, b);
+});

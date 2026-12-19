@@ -36,6 +36,7 @@ const PATHS = {
     <path d="M7 4h10v5a5 5 0 0 1-10 0zM7 6H4.5a3 3 0 0 0 3 4M17 6h2.5a3 3 0 0 1-3 4M12 14v4M8.5 20.5h7"/>`,
   settlement: `<path d="M5 20V11l7-6.5 7 6.5v9z" fill="currentColor" fill-opacity=".18"/><path d="M5 20V11l7-6.5 7 6.5v9zM10 20v-5h4v5"/>`,
   city: `<path d="M3 20V11h7V7l4.5-4L19 7v13z" fill="currentColor" fill-opacity=".18"/><path d="M3 20V11h7V7l4.5-4L19 7v13zM10 20v-9M13 11h3M13 15h3"/>`,
+  duel: `<circle cx="12" cy="12" r="7.5"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/>`,
   trade: `<path d="M4 8h14l-3.5-3.5M20 16H6l3.5 3.5"/>`,
   dice: `<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="9" cy="9" r="1.2" fill="currentColor"/><circle cx="15" cy="15" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/>`,
   bandit: `<path d="M12 3.5a3.2 3.2 0 0 1 3.2 3.2c0 1.2-.6 2.2-1.5 2.8 2.3.9 3.8 3.4 3.8 6.4V20h-11v-4.1c0-3 1.5-5.5 3.8-6.4-.9-.6-1.5-1.6-1.5-2.8A3.2 3.2 0 0 1 12 3.5z" fill="currentColor" fill-opacity=".2"/><path d="M12 3.5a3.2 3.2 0 0 1 3.2 3.2c0 1.2-.6 2.2-1.5 2.8 2.3.9 3.8 3.4 3.8 6.4V20h-11v-4.1c0-3 1.5-5.5 3.8-6.4-.9-.6-1.5-1.6-1.5-2.8A3.2 3.2 0 0 1 12 3.5z"/>`,

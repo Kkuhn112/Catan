@@ -10,6 +10,7 @@ import * as AI from './ai.js';
 import { play as playSound, setSoundEnabled, unlockAudio } from './sound.js';
 import { renderBoard } from './render.js';
 import { icon } from './icons.js';
+import { openDuel, FIRE_MS } from './duel.js';
 import { HostRoom, ClientLink, newRoomCode, normaliseCode, clientId as getClientId, describeError, brokerParam } from './net.js';
 
 const SAVE_KEY = 'hexhaven.save.v1';
@@ -45,6 +46,9 @@ const app = {
   clockSkew: 0, // host clock minus ours, for turn timers on clients
   clock: null,
   lastTick: null,
+  duelView: null, // the duel scene on this screen, if one is open
+  duelRun: null, // host or local game: the duel score, { id, hp, last, timer }
+  lastSeenDuel: 0,
 };
 
 function defaultConfig() {
@@ -66,7 +70,8 @@ function defaultConfig() {
 }
 
 function loadPrefs() {
-  try { return { speed: 'normal', sound: true, ...JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') }; } catch { return { speed: 'normal', sound: true }; }
+  const base = { speed: 'normal', sound: true, duelSens: 0.4 };
+  try { return { ...base, ...JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') }; } catch { return base; }
 }
 function savePrefs() {
   try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { /* storage unavailable */ }
@@ -516,6 +521,7 @@ function resumeGame(state) {
   app.modal = null;
   app.trade = null;
   app.lastSeenSteal = state.lastSteal ? state.lastSteal.seq : 0;
+  app.lastSeenDuel = state.lastDuel ? state.lastDuel.seq : 0;
   app.resultsDismissed = false;
   app.lastDevCount = null;
   app.pieces = null;
@@ -995,6 +1001,7 @@ function modalHtml(m) {
     case 'discard': return renderDiscard(m);
     case 'steal': return renderSteal();
     case 'trade': return renderTrade();
+    case 'duel': return renderDuelPicker();
     case 'offer': return renderOfferPrompt();
     case 'dev': return renderDevModal(m);
     case 'gameover': return renderGameOver();
@@ -1104,7 +1111,7 @@ function renderTrade() {
     const ready = t.give && t.get && t.give !== t.get;
     if (ready) body = handStrip(p, { [t.give]: -ratios[t.give], [t.get]: 1 }) + body;
     else body = handStrip(p) + body;
-    foot = `<button class="btn" data-action="close-modal">Done</button>
+    foot = `${duelButton()}<button class="btn" data-action="close-modal">Done</button>
       <button class="btn primary" data-action="bank-trade" ${ready ? '' : 'disabled'}>${ready ? `Trade ${ratios[t.give]} ${RESOURCE_INFO[t.give].label} for 1 ${RESOURCE_INFO[t.get].label}` : 'Choose resources'}</button>`;
   } else {
     const others = s.players.filter((o) => o.id !== pid);
@@ -1131,10 +1138,34 @@ function renderTrade() {
           <span class="muted small">${G.cardCount(o)} cards</span><span class="resp-ctl">${ctl}</span></div>`;
       }).join('')}
     </div>`;
-    foot = `<button class="btn" data-action="close-modal">Done</button>
+    foot = `${duelButton()}<button class="btn" data-action="close-modal">Done</button>
       <button class="btn primary" data-action="propose" ${ready ? '' : 'disabled'}>${offer ? 'Make new offer' : gift && ready ? 'Offer as a gift' : 'Propose trade'}</button>`;
   }
   return modalFrame('Trade', tabs + body, { wide: true, foot });
+}
+
+function duelBlocked() {
+  const s = S();
+  if (s.step !== 'main') return 'Roll the dice first.';
+  if (s.duelTurn === s.turn) return 'One duel a turn.';
+  return '';
+}
+
+function duelButton() {
+  const why = duelBlocked();
+  return `<button class="btn small duel-btn" data-action="duel-pick" ${why ? `disabled title="${why}"` : 'title="Challenge a player to a duel"'}>${icon('duel', { size: 15 })}Duel</button>`;
+}
+
+function renderDuelPicker() {
+  const s = S();
+  const pid = s.current;
+  const rows = s.players.filter((o) => o.id !== pid).map((o) => `<button class="choice duel-choice" data-action="duel-go" data-pid="${o.id}" style="--pc:${o.colorHex}">
+      <span class="choice-name">${esc(o.name)}</span>
+      <span class="muted small">${G.cardCount(o)} cards${o.ai ? ' · computer' : ''}</span></button>`).join('');
+  const body = `<p>A 15-second pistol duel. Three body shots or one headshot wins, and the winner takes <b>1 random card</b> from the loser. If time runs out, nobody wins. One duel a turn.</p>
+    <div class="choice-list">${rows}</div>
+    ${app.net ? '<p class="muted small">Everyone else watches.</p>' : ''}`;
+  return modalFrame('Duel', body, { foot: '<button class="btn" data-action="trade">Back to trade</button>' });
 }
 
 function renderOfferPrompt() {
@@ -1174,6 +1205,7 @@ function renderRules() {
     <section><h4>Awards</h4><p><b>Longest Road</b> goes to the first player with a continuous road of 5+ segments and moves to anyone who builds a longer one. Opponent buildings break a road. <b>Largest Army</b> goes to the first player to play 3 Knights and moves to anyone who plays more.</p></section>
     <section><h4>Large island</h4><p>For five or six players: 30 tiles, 11 harbors, 24 of each resource and 34 development cards. After each turn there is a <b>special building phase</b>: every other player, in order, may build or buy a development card (no trading or playing cards) before the next player rolls.</p></section>
     <section><h4>Lakes</h4><p>Inland lakes take the place of the deserts. Lakes produce nothing, and the bandit starts there. Every corner on a lake shore has a jetty: a settlement or city there trades any resource at 3:1.</p></section>
+    <section><h4>Duels</h4><p>Once a turn, after rolling, you can challenge another player to a duel from the trade window: 15 seconds, one pistol each, one crate in the middle. Three body shots or one headshot wins, and the winner takes 1 random card from the loser. A draw changes nothing. Everyone else watches. Move with <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd>, jump with <kbd>Space</kbd>, click to shoot, and set mouse sensitivity with <kbd>[</kbd> <kbd>]</kbd> or in the menu.</p></section>
     <section><h4>Shortcuts</h4><p><kbd>E</kbd> end turn · <kbd>Esc</kbd> cancel</p></section>
   </div>`;
   return modalFrame('How to play', body, { wide: true });
@@ -1187,6 +1219,8 @@ function renderMenu() {
     <div class="menu-row"><span>Turn timer</span><span>${s.config.turnTime ? timerLabel(s.config.turnTime) : 'Off'}</span></div>
     <div class="menu-row"><span>Sound effects</span>
       <div class="seg small">${[['on', true], ['off', false]].map(([l, v]) => `<button class="${!!prefs.sound === v ? 'on' : ''}" data-action="sound" data-v="${l}">${l[0].toUpperCase() + l.slice(1)}</button>`).join('')}</div></div>
+    <div class="menu-row"><span>Duel mouse sensitivity</span>
+      <div class="seg small"><button data-action="duel-sens" data-v="-1" aria-label="Lower">−</button><button class="on" disabled>${prefs.duelSens.toFixed(2)}</button><button data-action="duel-sens" data-v="1" aria-label="Higher">+</button></div></div>
     ${app.net ? `<div class="menu-row"><span>Room</span><span class="menu-room"><code>${esc(app.net.code)}</code>
       <button class="btn small" data-action="copy-link">${icon('link', { size: 14 })}Copy link</button></span></div>` : ''}
     ${isClient() ? '' : `<div class="menu-row"><span>Computer speed</span>
@@ -1268,6 +1302,7 @@ const ACTIONS = {
   respondTrade: (s, p, yes) => G.respondTrade(s, p, !!yes),
   acceptTrade: (s, p, t) => G.acceptTrade(s, p, seatArg(s, t)),
   cancelTrade: (s, p) => G.cancelTrade(s, p),
+  startDuel: (s, p, t) => G.startDuel(s, p, seatArg(s, t), { bot: duelNeedsBot(s, seatArg(s, t)) }),
   endTurn: (s, p) => G.endTurn(s, p),
 };
 
@@ -1309,13 +1344,14 @@ function update() {
   const s = S();
   // Clear a build mode that no longer makes sense.
   if (app.mode && (controller() === null || !['main', 'specialBuild'].includes(s.step))) app.mode = null;
-  if (app.modal && ['trade', 'dev'].includes(app.modal.type) && (controller() === null || !['main', 'preroll'].includes(s.step))) {
+  if (app.modal && ['trade', 'dev', 'duel'].includes(app.modal.type) && (controller() === null || !['main', 'preroll'].includes(s.step) || s.duel)) {
     app.modal = null;
     app.trade = null;
   }
   if (app.modal && app.modal.type === 'steal' && s.step !== 'steal') app.modal = null;
   if (app.modal && app.modal.type === 'discard' && (s.step !== 'discard' || !s.discards[app.modal.pid])) app.modal = null;
   if (!isClient()) syncTimer(s);
+  syncDuel();
   notify();
   if (!isClient()) saveGame();
   renderGame();
@@ -1340,6 +1376,13 @@ function notify() {
     if (!label) { /* not involved */ }
     else if (v === thief) toast(`You stole 1 ${label} from ${esc(s.players[victim].name)}.`);
     else if (v === victim) toast(`${esc(s.players[thief].name)} stole 1 ${label} from you.`, 'warn');
+  }
+  if (s.lastDuel && s.lastDuel.seq > app.lastSeenDuel) {
+    app.lastSeenDuel = s.lastDuel.seq;
+    const r = s.lastDuel;
+    const card = RESOURCE_INFO[r.resource] ? `1 <b>${RESOURCE_INFO[r.resource].label}</b>` : null;
+    if (r.winner !== null && v === r.winner) toast(card ? `You won the duel and took ${card} from ${esc(s.players[r.loser].name)}.` : 'You won the duel.');
+    else if (r.winner !== null && v === r.loser) toast(card ? `${esc(s.players[r.winner].name)} won the duel and took ${card} from you.` : `${esc(s.players[r.winner].name)} won the duel.`, 'warn');
   }
   // Newly bought development card.
   const me = v !== null && v !== undefined ? s.players[v] : null;
@@ -1500,6 +1543,11 @@ function syncTimer(s) {
   const key = turnKey(s);
   if (!s.timer || s.timer.key !== key) {
     s.timer = { key, endsAt: now + turnLimit(s) * 1000, discard: false };
+  }
+  // A duel stops the clock: add its length to the turn.
+  if (s.duel && s.timer.duel !== s.duel.id) {
+    s.timer.duel = s.duel.id;
+    s.timer.endsAt += G.DUEL_COUNTDOWN_MS + G.DUEL_FIGHT_MS + 3000;
   }
   // Discarding after a seven is other players' move: give them time for it.
   if (s.phase === 'play' && s.step === 'discard' && !s.timer.discard) {
@@ -1709,6 +1757,20 @@ function handleGameClick(t, ev) {
       if (prefs.sound) { unlockAudio(); playSound('settlement'); }
       renderGame();
       break;
+    case 'duel-sens':
+      prefs.duelSens = Math.round(Math.max(0.05, Math.min(5, prefs.duelSens + Number(t.dataset.v) * 0.05)) * 100) / 100;
+      savePrefs();
+      renderModalInPlace();
+      break;
+    case 'duel-pick':
+      openModal({ type: 'duel' });
+      break;
+    case 'duel-go':
+      app.modal = null;
+      app.trade = null;
+      dispatch('startDuel', ctrl, Number(t.dataset.pid));
+      update();
+      break;
     case 'speed':
       prefs.speed = t.dataset.v;
       savePrefs();
@@ -1870,6 +1932,161 @@ function renderModalInPlace() {
 }
 
 // ---------------------------------------------------------------------------
+// Duels
+//
+// The rules engine only records that a duel started and who won. The fight
+// itself runs in js/duel.js on each screen. The host (or this browser, in a
+// local game) keeps score: duelists' browsers report their shots, the host
+// takes hit points off and relays positions and shots to everyone watching.
+// A computer, or a player who is away, is played by the challenger's browser.
+
+const DUEL_HP = 3;
+
+/** Does the duel's target need a computer opponent instead of a person? */
+function duelNeedsBot(s, target) {
+  const p = s.players[target];
+  if (p.ai || !app.net) return true; // offline, only the challenger is at the screen
+  return !(s.presence && s.presence[target]);
+}
+
+/** Seats this browser plays in the current duel: [you, a bot you run]. */
+function duelRoles(s) {
+  const d = s.duel;
+  const local = app.net ? app.net.seat : d.a;
+  const me = local === d.a || local === d.b ? local : null;
+  const bot = d.bot && local === d.a ? d.b : null;
+  return { me, bot };
+}
+
+function syncDuel() {
+  const s = S();
+  const d = s && s.phase === 'play' ? s.duel : null;
+  // Keeping score (host or local game).
+  if (!isClient()) {
+    if (d && (!app.duelRun || app.duelRun.id !== d.id)) {
+      if (app.duelRun) clearTimeout(app.duelRun.timer);
+      const left = d.startAt + G.DUEL_COUNTDOWN_MS + G.DUEL_FIGHT_MS + 400 - Date.now();
+      app.duelRun = { id: d.id, hp: { [d.a]: DUEL_HP, [d.b]: DUEL_HP }, last: {} };
+      app.duelRun.timer = setTimeout(() => finishDuel(d.id, null), Math.max(0, left));
+    } else if (!d && app.duelRun) {
+      clearTimeout(app.duelRun.timer);
+      app.duelRun = null;
+    }
+  }
+  // The scene on this screen.
+  if (d && (!app.duelView || app.duelView.id !== d.id) && !(app.duelDone === d.id)) {
+    if (app.duelView) app.duelView.close();
+    const { me, bot } = duelRoles(s);
+    const people = {};
+    for (const seat of [d.a, d.b]) people[seat] = { name: s.players[seat].name, color: s.players[seat].colorHex };
+    const skew = isClient() ? app.clockSkew : 0;
+    const view = openDuel({
+      id: d.id,
+      seats: [d.a, d.b],
+      people,
+      me,
+      bot,
+      startAt: d.startAt - skew,
+      countdownMs: G.DUEL_COUNTDOWN_MS,
+      fightMs: G.DUEL_FIGHT_MS,
+      sens: prefs.duelSens,
+      onSens: (v) => { prefs.duelSens = v; savePrefs(); },
+      sound: playSound,
+      send: (msg) => duelSend(d.id, msg),
+      onClose: () => { if (app.duelView === view) app.duelView = null; app.duelDone = d.id; },
+    });
+    app.duelView = view;
+    if (app.duelRun && app.duelRun.id === d.id) view.hp(app.duelRun.hp);
+  } else if (!d && app.duelView) {
+    app.duelView.finish(duelResultText(s));
+  }
+  if (!d) app.duelDone = null;
+}
+
+function duelResultText(s) {
+  const r = s.lastDuel;
+  if (!r) return 'Duel over';
+  const v = viewerId();
+  const name = (id) => esc(s.players[id].name);
+  if (r.winner === null) return 'Time! <small>It’s a draw.</small>';
+  const card = r.resource && RESOURCE_INFO[r.resource] ? `1 ${RESOURCE_INFO[r.resource].label}` : null;
+  if (r.winner === v) return `You win! <small>${card ? `You take ${card} from ${name(r.loser)}.` : `${name(r.loser)} has no cards to take.`}</small>`;
+  if (r.loser === v) return `${name(r.winner)} wins <small>${card ? `and takes your ${card}.` : '— you had no cards to lose.'}</small>`;
+  return `${name(r.winner)} wins <small>the duel against ${name(r.loser)}.</small>`;
+}
+
+/** The scene on this screen sends a position or a shot. */
+function duelSend(id, msg) {
+  if (isClient()) {
+    app.net.link.send({ t: 'duel', id, ...msg });
+    return;
+  }
+  duelIn(id, msg, null, true);
+}
+
+const vec3 = (v) => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
+
+/**
+ * Host or local game: a position or shot from a duelist. `connId` is the
+ * connection it came from (null for this browser); `seats` are the seats that
+ * connection may speak for, or true for this browser.
+ */
+function duelIn(id, msg, connId, seats) {
+  const s = S();
+  const d = s && s.duel;
+  const run = app.duelRun;
+  if (!d || d.id !== id || !run || run.id !== id || !msg) return;
+  const allowed = (seat) => seats === true || (Array.isArray(seats) && seats.includes(seat));
+  // Positions and shots go to everyone but their sender; hit points to all.
+  const relay = (out, toSelf, all = false) => {
+    if (isHost()) for (const cid of app.net.conns.keys()) if (all || cid !== connId) app.net.room.send(cid, out);
+    if (toSelf && app.duelView && app.duelView.id === id) toSelf(app.duelView);
+  };
+  if (msg.type === 'pos') {
+    const seat = msg.seat;
+    if (!allowed(seat) || (seat !== d.a && seat !== d.b) || !Array.isArray(msg.s) || msg.s.length !== 5 || !msg.s.every(Number.isFinite)) return;
+    const st = msg.s.slice(0, 5);
+    relay({ t: 'duelPos', id, seat, s: st }, connId === null ? null : (v) => v.remote(seat, st));
+    return;
+  }
+  if (msg.type !== 'shot') return;
+  const by = msg.by;
+  if (!allowed(by) || (by !== d.a && by !== d.b) || !vec3(msg.o) || !vec3(msg.e)) return;
+  const now = Date.now();
+  const fightAt = d.startAt + G.DUEL_COUNTDOWN_MS;
+  if (now < fightAt - 300 || now > fightAt + G.DUEL_FIGHT_MS + 500) return;
+  if (now - (run.last[by] || 0) < FIRE_MS * 0.75) return; // the pistol is slow
+  if (run.hp[by] <= 0) return;
+  run.last[by] = now;
+  relay({ t: 'duelShot', id, by, o: msg.o, e: msg.e }, connId === null ? null : (v) => v.shot(by, msg.o, msg.e));
+  if (msg.part !== 'head' && msg.part !== 'body') return;
+  const victim = by === d.a ? d.b : d.a;
+  if (run.hp[victim] <= 0) return;
+  run.hp[victim] = Math.max(0, run.hp[victim] - (msg.part === 'head' ? DUEL_HP : 1));
+  const hp = { ...run.hp };
+  relay({ t: 'duelHp', id, hp, by, part: msg.part }, (v) => v.hp(hp, msg.part, by), true);
+  if (run.hp[victim] <= 0) setTimeout(() => finishDuel(id, by), 700);
+}
+
+function finishDuel(id, winner) {
+  const s = S();
+  if (!s || !s.duel || s.duel.id !== id) return;
+  if (app.duelRun) clearTimeout(app.duelRun.timer);
+  app.duelRun = null;
+  G.resolveDuel(s, winner);
+  update();
+}
+
+/** Client: duel traffic from the host. */
+function clientDuel(msg) {
+  const v = app.duelView;
+  if (!v || v.id !== msg.id) return;
+  if (msg.t === 'duelPos') v.remote(msg.seat, msg.s);
+  else if (msg.t === 'duelShot') v.shot(msg.by, msg.o, msg.e);
+  else if (msg.t === 'duelHp' && msg.hp && typeof msg.hp === 'object') v.hp(msg.hp, msg.part, msg.by);
+}
+
+// ---------------------------------------------------------------------------
 // Online play
 //
 // The host's browser owns the real game state. Clients send moves as
@@ -1932,10 +2149,17 @@ function hostMessage(connId, msg) {
   const net = app.net;
   if (msg.t === 'hello') { hostHello(connId, msg); return; }
   const cid = net.conns.get(connId);
-  if (!cid || msg.t !== 'action') return;
+  if (!cid || (msg.t !== 'action' && msg.t !== 'duel')) return;
   const s = S();
   if (!s || app.screen !== 'game') return;
   const seat = s.players.findIndex((p) => p.clientId === cid);
+  if (msg.t === 'duel') {
+    if (seat < 0 || !s.duel) return;
+    const seats = [seat];
+    if (s.duel.bot && s.duel.a === seat) seats.push(s.duel.b);
+    duelIn(msg.id, msg, connId, seats);
+    return;
+  }
   if (seat < 0 || s.players[seat].ai) return;
   if (typeof msg.name !== 'string' || !Object.prototype.hasOwnProperty.call(ACTIONS, msg.name) || !Array.isArray(msg.args)) return;
   try {
@@ -2143,6 +2367,7 @@ function clientMessage(msg) {
         app.mode = null;
         app.lastDevCount = null;
         app.lastSeenSteal = state.lastSteal ? state.lastSteal.seq : 0;
+        app.lastSeenDuel = state.lastDuel ? state.lastDuel.seq : 0;
         app.lastRollId = state.rollId || 0;
         app.resultsDismissed = false;
         app.pieces = null;
@@ -2153,6 +2378,11 @@ function clientMessage(msg) {
       update();
       break;
     }
+    case 'duelPos':
+    case 'duelShot':
+    case 'duelHp':
+      clientDuel(msg);
+      break;
     case 'error':
       app.rolling = null;
       toast(esc(msg.message || 'That move is not allowed.'), 'error');
