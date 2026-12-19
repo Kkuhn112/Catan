@@ -448,6 +448,9 @@ test('development card swaps: propose, accept, confirm; one random card each way
   assert.equal(bystander.lastDevSwap.fromGot, null);
   assert.equal(bystander.lastDevSwap.toGot, null);
   assert.equal(G.redactFor(s, a).lastDevSwap.fromGot, 'monopoly');
+  // The other player gave that card, so they know it too.
+  assert.equal(G.redactFor(s, b).lastDevSwap.fromGot, 'monopoly');
+  assert.equal(G.redactFor(s, b).lastDevSwap.toGot, 'knight');
 });
 
 test('development card swaps: a decline ends it, and computers guard victory points', async () => {

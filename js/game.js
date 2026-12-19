@@ -1016,8 +1016,11 @@ export function redactFor(state, seat) {
     }
     if (copy.lastSteal && copy.lastSteal.thief !== seat && copy.lastSteal.victim !== seat) copy.lastSteal.resource = null;
     if (copy.lastDevSwap) {
-      if (copy.lastDevSwap.from !== seat) copy.lastDevSwap.fromGot = null;
-      if (copy.lastDevSwap.to !== seat) copy.lastDevSwap.toGot = null;
+      // Each card is known to the player who gave it and the one who got it.
+      if (copy.lastDevSwap.from !== seat && copy.lastDevSwap.to !== seat) {
+        copy.lastDevSwap.fromGot = null;
+        copy.lastDevSwap.toGot = null;
+      }
     }
     if (copy.lastDuel && copy.lastDuel.winner !== seat && copy.lastDuel.loser !== seat) copy.lastDuel.resource = null;
   } else {
