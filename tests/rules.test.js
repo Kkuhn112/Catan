@@ -425,3 +425,208 @@ test('duels: a draw changes nothing, and losing with no cards costs nothing', ()
   assert.equal(s.lastDuel.resource, null);
   assert.equal(s.lastDuel.winner, b);
 });
+
+test('development card swaps: propose, accept, confirm; one random card each way', () => {
+  const s = playState(3);
+  const a = s.current;
+  const b = (a + 1) % 3;
+  assert.throws(() => G.proposeDevSwap(s, a, b), /at least one development card/);
+  s.players[a].dev.push({ type: 'knight', turn: 0 });
+  assert.throws(() => G.proposeDevSwap(s, a, b), /no development cards/);
+  s.players[b].dev.push({ type: 'monopoly', turn: 0 });
+  G.proposeDevSwap(s, a, b);
+  assert.throws(() => G.confirmDevSwap(s, a), /has not accepted/);
+  assert.throws(() => G.respondDevSwap(s, (a + 2) % 3, true), /not offered to you/);
+  G.respondDevSwap(s, b, true);
+  G.confirmDevSwap(s, a);
+  assert.deepEqual(s.players[a].dev, [{ type: 'monopoly', turn: s.turn }]);
+  assert.deepEqual(s.players[b].dev, [{ type: 'knight', turn: s.turn }]);
+  assert.equal(s.devSwap, null);
+  // The card just received cannot be played this turn.
+  assert.throws(() => G.playMonopoly(s, a, 'ore'), /turn you bought it/);
+  const bystander = G.redactFor(s, (a + 2) % 3);
+  assert.equal(bystander.lastDevSwap.fromGot, null);
+  assert.equal(bystander.lastDevSwap.toGot, null);
+  assert.equal(G.redactFor(s, a).lastDevSwap.fromGot, 'monopoly');
+  // The other player gave that card, so they know it too.
+  assert.equal(G.redactFor(s, b).lastDevSwap.fromGot, 'monopoly');
+  assert.equal(G.redactFor(s, b).lastDevSwap.toGot, 'knight');
+});
+
+test('development card swaps: a decline ends it, and computers guard victory points', async () => {
+  const AI = await import('../js/ai.js');
+  const s = playState(2);
+  const a = s.current;
+  const b = 1 - a;
+  s.players[a].dev.push({ type: 'knight', turn: 0 });
+  s.players[b].dev.push({ type: 'victory', turn: 0 });
+  G.proposeDevSwap(s, a, b);
+  G.respondDevSwap(s, b, false);
+  assert.throws(() => G.confirmDevSwap(s, a), /has not accepted/);
+  assert.equal(AI.evaluateDevSwap(s, b, a), false);
+  s.players[b].dev = [{ type: 'knight', turn: 0 }];
+  assert.equal(AI.evaluateDevSwap(s, b, a), true);
+  G.endTurn(s, a);
+  assert.equal(s.devSwap, null);
+});
+
+// ---------------------------------------------------------------------------
+// Island seas
+
+function seaGame(n = 3, seed = 'T1') {
+  const s = G.createGame({ players: players(n), seas: true, seed, firstPlayer: 0 });
+  return s;
+}
+
+/** A main-island coast vertex with a ship edge out to sea. */
+function coastSpot(s) {
+  const b = s.board;
+  for (const v of b.vertices) {
+    if (!v.hexes.length || !v.hexes.every((h) => b.hexes[h].island === 0)) continue;
+    if (!G.canPlaceSettlement(s, 0, v.id, { setup: true })) continue;
+    const e = v.edges.find((id) => b.edges[id].seas.length === 2 || (b.edges[id].seas.length === 1 && b.edges[id].hexes.length === 1));
+    if (e !== undefined && G.canPlaceShip(s, 0, e, { fromVertex: v.id })) return { v: v.id, e };
+  }
+  throw new Error('no coast spot');
+}
+
+test('island seas: main island, small islands, sea hexes, gold and the pirate', () => {
+  for (const seed of ['A', 'B', 'C', 'D']) {
+    const b = generateBoard({ seas: true, seed });
+    assert.equal(b.sea, true);
+    assert.equal(b.hexes.length, 26);
+    assert.equal(b.islandCount, 5);
+    assert.equal(b.hexes.filter((h) => h.terrain === 'gold').length, 2);
+    assert.ok(b.hexes.filter((h) => h.terrain === 'gold').every((h) => h.island > 0), 'gold only on small islands');
+    assert.equal(b.hexes.filter((h) => h.number).length, 25);
+    // Islands never touch: any two land hexes from different islands are apart.
+    const adj = hexAdj(b);
+    for (const h of b.hexes) for (const o of adj(h)) assert.equal(o.island, h.island);
+    // Every coast edge has water on its other side.
+    for (const e of b.edges) if (e.hexes.length === 1) assert.equal(e.seas.length, 1);
+    assert.ok(b.seas[b.pirateStart]);
+    assert.ok(b.harbors.every((h) => b.hexes[b.edges[h.edge].hexes[0]].island === 0));
+  }
+  const s = seaGame();
+  assert.equal(s.config.target, 14);
+  assert.equal(s.pirate, s.board.pirateStart);
+  assert.throws(() => G.createGame({ players: players(5), seas: true }), /at most 4/);
+});
+
+test('island seas: setup on the main island, with a ship as the second piece', () => {
+  const s = seaGame();
+  const b = s.board;
+  const small = b.vertices.find((v) => v.hexes.length && v.hexes.every((h) => b.hexes[h].island > 0));
+  assert.equal(G.canPlaceSettlement(s, 0, small.id, { setup: true }), false);
+  const open = b.vertices.find((v) => !v.hexes.length);
+  assert.equal(G.canPlaceSettlement(s, 0, open.id, { setup: true }), false);
+  const { v, e } = coastSpot(s);
+  G.placeSetupSettlement(s, 0, v);
+  G.placeSetupShip(s, 0, e);
+  assert.equal(s.ships[e], 0);
+  assert.equal(s.players[0].pieces.ship, 14);
+});
+
+test('island seas: ships connect to ships and buildings, never straight to roads', () => {
+  const s = seaGame();
+  const b = s.board;
+  s.phase = 'play'; s.step = 'main'; s.current = 0; s.turn = 3;
+  const { v, e } = coastSpot(s);
+  s.buildings[v] = { player: 0, type: 'settlement' };
+  const p = s.players[0];
+  p.resources = { lumber: 5, brick: 5, wool: 5, grain: 0, ore: 0 };
+  G.buildShip(s, 0, e);
+  assert.equal(p.resources.lumber, 4);
+  assert.equal(p.resources.wool, 4);
+  // Next ship continues the route from the far end.
+  const far = b.edges[e].v.find((x) => x !== v);
+  const next = b.vertices[far].edges.find((x) => x !== e && G.canPlaceShip(s, 0, x));
+  assert.ok(next !== undefined);
+  G.buildShip(s, 0, next);
+  // A road cannot start from the ship's end (no settlement there).
+  const roadAtFar = b.vertices[far].edges.filter((x) => b.edges[x].hexes.length && !s.ships[x]);
+  for (const x of roadAtFar) assert.equal(G.canPlaceRoad(s, 0, x), false);
+  // A road's end does not count for ships either.
+  assert.equal(G.validShipSpots(s, 1).length, 0);
+  // Ships may not go next to the pirate.
+  const seaHex = b.edges[next].seas[0];
+  s.pirate = seaHex;
+  assert.ok(G.validShipSpots(s, 0).every((x) => !b.edges[x].seas.includes(seaHex)));
+});
+
+test('island seas: one ship move a turn, from the open end, not the turn it was built', () => {
+  const s = seaGame();
+  const b = s.board;
+  s.phase = 'play'; s.step = 'main'; s.current = 0; s.turn = 3;
+  s.pirate = b.seas.length - 1;
+  const { v, e } = coastSpot(s);
+  s.buildings[v] = { player: 0, type: 'settlement' };
+  s.players[0].resources = { lumber: 5, brick: 0, wool: 5, grain: 0, ore: 0 };
+  G.buildShip(s, 0, e);
+  const far = b.edges[e].v.find((x) => x !== v);
+  const second = b.vertices[far].edges.find((x) => x !== e && G.canPlaceShip(s, 0, x));
+  G.buildShip(s, 0, second);
+  assert.throws(() => G.moveShip(s, 0, second, e), /turn it was built/);
+  s.turn = 5;
+  assert.deepEqual(G.movableShips(s, 0), [second], 'only the end of the route moves');
+  const targets = G.shipMoveTargets(s, 0, second);
+  assert.ok(targets.length > 0);
+  assert.throws(() => G.moveShip(s, 0, e, targets[0]), /open end/);
+  G.moveShip(s, 0, second, targets[0]);
+  assert.equal(s.ships[targets[0]], 0);
+  assert.equal(s.ships[second], undefined);
+  assert.throws(() => G.moveShip(s, 0, targets[0], second), /one ship a turn/);
+});
+
+test('island seas: trade route joins roads and ships only at your own building', () => {
+  const s = seaGame();
+  const b = s.board;
+  const { v, e } = coastSpot(s);
+  s.ships[e] = 0;
+  // A road on another edge at the same vertex.
+  const road = b.vertices[v].edges.find((x) => x !== e && b.edges[x].hexes.length);
+  s.roads[road] = 0;
+  assert.equal(G.longestRoadLength(s, 0), 1, 'no building: road and ship stay separate');
+  s.buildings[v] = { player: 0, type: 'settlement' };
+  assert.equal(G.longestRoadLength(s, 0), 2);
+});
+
+test('island seas: the first settlement on each small island earns 2 points', () => {
+  const s = seaGame();
+  const b = s.board;
+  s.phase = 'play'; s.step = 'main'; s.current = 0; s.turn = 3;
+  const before = G.victoryPoints(s, 0);
+  const spots = b.vertices.filter((x) => x.hexes.length && x.hexes.every((h) => b.hexes[h].island === 1));
+  const vid = spots[0].id;
+  const edge = b.vertices[vid].edges.find((x) => b.edges[x].seas.length);
+  s.ships[edge] = 0;
+  s.players[0].resources = { lumber: 2, brick: 2, wool: 2, grain: 2, ore: 0 };
+  G.buildSettlement(s, 0, vid);
+  assert.equal(G.victoryPoints(s, 0), before + 1 + 2);
+  assert.deepEqual(s.players[0].islands, [1]);
+});
+
+test('island seas: gold fields let players choose, and the pirate robs ships', () => {
+  const s = seaGame();
+  const b = s.board;
+  s.phase = 'play'; s.step = 'preroll'; s.current = 0; s.turn = 3;
+  const gold = b.hexes.find((h) => h.terrain === 'gold');
+  s.buildings[gold.vertices[0]] = { player: 1, type: 'city' };
+  s.robber = b.hexes.find((h) => h.terrain === 'desert').id;
+  G.rollDice(s, 0, [Math.min(6, gold.number - 1), gold.number - Math.min(6, gold.number - 1)]);
+  assert.equal(s.step, 'gold');
+  assert.deepEqual(G.pendingActors(s), [1]);
+  assert.throws(() => G.chooseGold(s, 1, { ...G.emptyHand(), ore: 1 }), /Choose 2/);
+  G.chooseGold(s, 1, { ...G.emptyHand(), ore: 1, grain: 1 });
+  assert.equal(s.players[1].resources.ore, 1);
+  assert.equal(s.step, 'main');
+  // Pirate: a ship of player 2 beside a sea hex gets robbed.
+  const sea = b.seas.find((x) => x.id !== s.pirate);
+  s.ships[sea.edges[0]] = 2;
+  s.players[2].resources.wool = 1;
+  s.step = 'robber';
+  G.movePirate(s, 0, sea.id);
+  assert.equal(s.pirate, sea.id);
+  assert.equal(s.players[0].resources.wool, 1);
+  assert.equal(s.step, 'main');
+});

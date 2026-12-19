@@ -3,7 +3,7 @@
 // and throws a RuleError with a player-facing message when it is not allowed.
 
 import {
-  RESOURCES, RESOURCE_INFO, TERRAIN_INFO, COSTS, PIECES, DEV_INFO, PIPS, PLAYER_COLORS, boardSpec,
+  RESOURCES, RESOURCE_INFO, TERRAIN_INFO, COSTS, PIECES, DEV_INFO, PIPS, PLAYER_COLORS, boardSpec, SEA_SPEC,
 } from './constants.js';
 import { generateBoard } from './board.js';
 import { mathRng } from './rng.js';
@@ -36,9 +36,11 @@ function formatHand(hand) {
  * @param {number} [config.firstPlayer] seat that starts; drawn at random if omitted
  */
 export function createGame(config, rng = mathRng) {
-  const board = generateBoard({ shape: config.shape, layout: config.layout, seed: config.seed, size: config.size, lakes: config.lakes });
+  const seas = !!config.seas;
+  const board = generateBoard({ shape: config.shape, layout: config.layout, seed: config.seed, size: seas ? 'standard' : config.size, lakes: !seas && config.lakes, seas });
   const spec = boardSpec(board.size);
-  if (config.players.length > spec.maxPlayers) throw new RuleError(`This island seats at most ${spec.maxPlayers} players.`);
+  const maxPlayers = seas ? SEA_SPEC.maxPlayers : spec.maxPlayers;
+  if (config.players.length > maxPlayers) throw new RuleError(`This map seats at most ${maxPlayers} players.`);
   const deck = [];
   for (const [type, n] of Object.entries(spec.deck)) for (let i = 0; i < n; i++) deck.push(type);
   rng.shuffle(deck);
@@ -55,6 +57,7 @@ export function createGame(config, rng = mathRng) {
     knights: 0,
     pieces: { ...PIECES },
     roadLength: 0,
+    islands: [], // small islands this player has settled (island seas)
   }));
   // The first player is drawn at random; play then goes round the table.
   const n = players.length;
@@ -72,12 +75,18 @@ export function createGame(config, rng = mathRng) {
       seed: board.seed,
       size: board.size,
       lakes: board.lakeMode,
-      target: config.target || 10,
+      seas,
+      target: config.target || (seas ? SEA_SPEC.target : 10),
       turnTime: Math.max(0, Number(config.turnTime) || 0), // seconds per turn, 0 = untimed
     },
     board,
     players,
     buildings: {}, // vertexId -> { player, type: 'settlement'|'city' }
+    ships: {}, // edgeId -> playerId (island seas)
+    shipBuilt: {}, // edgeId -> turn the ship was built
+    shipMoved: 0, // the last turn a ship was moved; one move a turn
+    pirate: seas ? board.pirateStart : null, // sea hex id
+    goldPicks: {}, // playerId -> resources owed from gold fields
     roads: {}, // edgeId -> playerId
     robber,
     bank: Object.fromEntries(RESOURCES.map((r) => [r, spec.bank])),
@@ -126,8 +135,19 @@ export function victoryPoints(state, pid, { includeHidden = true } = {}) {
   if (state.longestRoad === pid) vp += 2;
   if (state.largestArmy === pid) vp += 2;
   if (includeHidden) vp += state.players[pid].dev.filter((c) => c.type === 'victory').length;
+  vp += islandBonus(state, pid);
   return vp;
 }
+
+/** Bonus points for the first settlement on each small island (island seas). */
+export function islandBonus(state, pid) {
+  const islands = state.players[pid].islands;
+  return islands && islands.length ? islands.length * SEA_SPEC.islandBonus : 0;
+}
+
+export const routeAward = (state) => (isSea(state) ? 'Longest Trade Route' : 'Longest Road');
+
+export const isSea = (state) => !!(state.board && state.board.sea);
 
 export function tradeRatios(state, pid) {
   const ratios = Object.fromEntries(RESOURCES.map((r) => [r, 4]));
@@ -147,20 +167,78 @@ function vertexFreeByDistance(state, vid) {
 }
 
 export function canPlaceSettlement(state, pid, vid, { setup = false } = {}) {
+  const vertex = state.board.vertices[vid];
+  if (!vertex || !vertex.hexes.length) return false; // open sea
   if (!vertexFreeByDistance(state, vid)) return false;
-  if (setup) return true;
-  return state.board.vertices[vid].edges.some((e) => state.roads[e] === pid);
+  if (setup) {
+    // With island seas everyone starts on the main island.
+    return !isSea(state) || vertex.hexes.some((h) => state.board.hexes[h].island === 0);
+  }
+  return vertex.edges.some((e) => state.roads[e] === pid || (state.ships && state.ships[e] === pid));
 }
 
+const edgeTaken = (state, eid) => state.roads[eid] !== undefined || (state.ships && state.ships[eid] !== undefined);
+
 export function canPlaceRoad(state, pid, eid, { fromVertex = null } = {}) {
-  if (state.roads[eid] !== undefined) return false;
   const edge = state.board.edges[eid];
+  if (!edge || !edge.hexes.length || edgeTaken(state, eid)) return false; // roads need land beside them
   if (fromVertex !== null) return edge.v.includes(fromVertex);
+  // A road joins your roads or buildings. It never joins a ship directly:
+  // that takes a settlement or city where they meet.
   return edge.v.some((v) => {
     const b = state.buildings[v];
     if (b) return b.player === pid;
     return state.board.vertices[v].edges.some((e) => e !== eid && state.roads[e] === pid);
   });
+}
+
+/** Ships sail on edges with water beside them, never next to the pirate. */
+export function canPlaceShip(state, pid, eid, { fromVertex = null } = {}) {
+  if (!isSea(state)) return false;
+  const edge = state.board.edges[eid];
+  if (!edge || !edge.seas.length || edge.seas.length + edge.hexes.length < 2 || edgeTaken(state, eid)) return false;
+  if (state.pirate !== null && edge.seas.includes(state.pirate)) return false;
+  if (fromVertex !== null) return edge.v.includes(fromVertex);
+  return edge.v.some((v) => {
+    const b = state.buildings[v];
+    if (b) return b.player === pid;
+    return state.board.vertices[v].edges.some((e) => e !== eid && state.ships[e] === pid);
+  });
+}
+
+export function validShipSpots(state, pid, opts) {
+  if (!isSea(state)) return [];
+  return state.board.edges.filter((e) => canPlaceShip(state, pid, e.id, opts)).map((e) => e.id);
+}
+
+/**
+ * Ships that may move this turn: at the open end of a route (one end touches
+ * none of your buildings or other ships), not built this turn, and not next
+ * to the pirate. One ship moves per turn.
+ */
+export function movableShips(state, pid) {
+  if (!isSea(state) || state.shipMoved === state.turn) return [];
+  const { edges, vertices } = state.board;
+  return Object.keys(state.ships).map(Number).filter((eid) => {
+    if (state.ships[eid] !== pid || state.shipBuilt[eid] === state.turn) return false;
+    if (state.pirate !== null && edges[eid].seas.includes(state.pirate)) return false;
+    return edges[eid].v.some((v) => {
+      const b = state.buildings[v];
+      if (b && b.player === pid) return false;
+      return !vertices[v].edges.some((e) => e !== eid && state.ships[e] === pid);
+    });
+  });
+}
+
+/** Where a ship could go if moved (it leaves its current edge first). */
+export function shipMoveTargets(state, pid, from) {
+  if (state.ships[from] !== pid) return [];
+  delete state.ships[from];
+  try {
+    return validShipSpots(state, pid).filter((e) => e !== from);
+  } finally {
+    state.ships[from] = pid;
+  }
 }
 
 export function canPlaceCity(state, pid, vid) {
@@ -180,30 +258,41 @@ export function validCitySpots(state, pid) {
   return Object.keys(state.buildings).map(Number).filter((v) => canPlaceCity(state, pid, v));
 }
 
+// Longest Road, or with island seas the longest trade route: roads and ships
+// count together, but a road and a ship only join where you have a
+// settlement or city.
 export function longestRoadLength(state, pid) {
   const { vertices, edges } = state.board;
-  const mine = Object.keys(state.roads).map(Number).filter((e) => state.roads[e] === pid);
+  const ships = state.ships || {};
+  const kind = (e) => (state.roads[e] === pid ? 'road' : ships[e] === pid ? 'ship' : null);
+  const mine = [...Object.keys(state.roads), ...Object.keys(ships)].map(Number).filter((e) => kind(e));
   if (!mine.length) return 0;
   const blocked = (v) => {
     const b = state.buildings[v];
     return b && b.player !== pid;
   };
+  const own = (v) => {
+    const b = state.buildings[v];
+    return b && b.player === pid;
+  };
   let best = 0;
   const used = new Set();
-  const walk = (v, len) => {
+  const walk = (v, len, last) => {
     if (len > best) best = len;
     if (len > 0 && blocked(v)) return;
     for (const e of vertices[v].edges) {
-      if (state.roads[e] !== pid || used.has(e)) continue;
+      const k = kind(e);
+      if (!k || used.has(e)) continue;
+      if (last && k !== last && !own(v)) continue;
       used.add(e);
       const [a, b] = edges[e].v;
-      walk(a === v ? b : a, len + 1);
+      walk(a === v ? b : a, len + 1, k);
       used.delete(e);
     }
   };
   const starts = new Set();
   for (const e of mine) edges[e].v.forEach((v) => starts.add(v));
-  for (const v of starts) walk(v, 0);
+  for (const v of starts) walk(v, 0, null);
   return best;
 }
 
@@ -221,6 +310,17 @@ export function stealCandidates(state, hexId, pid) {
   for (const v of hex.vertices) {
     const b = state.buildings[v];
     if (b && b.player !== pid && handTotal(state.players[b.player].resources) > 0) ids.add(b.player);
+  }
+  return [...ids];
+}
+
+/** Players with a ship beside sea hex `seaId` that the pirate can rob. */
+export function pirateCandidates(state, seaId, pid) {
+  const sea = state.board.seas[seaId];
+  const ids = new Set();
+  for (const e of sea.edges) {
+    const owner = state.ships[e];
+    if (owner !== undefined && owner !== pid && handTotal(state.players[owner].resources) > 0) ids.add(owner);
   }
   return [...ids];
 }
@@ -251,8 +351,9 @@ export function updateLongestRoad(state) {
   const next = max >= 5 && leaders.length === 1 ? leaders[0] : null;
   if (next === prev) return;
   state.longestRoad = next;
-  if (next !== null) log(state, `${state.players[next].name} takes Longest Road (${max}).`, next, 'award');
-  else if (prev !== null) log(state, `Longest Road is set aside: no single player holds it.`, null, 'award');
+  const award = routeAward(state);
+  if (next !== null) log(state, `${state.players[next].name} takes ${award} (${max}).`, next, 'award');
+  else if (prev !== null) log(state, `${award} is set aside: no single player holds it.`, null, 'award');
 }
 
 function updateLargestArmy(state, pid) {
@@ -286,6 +387,7 @@ function requireTurn(state, pid, steps) {
       preroll: 'Roll the dice first.',
       discard: 'Waiting for players to discard.',
       robber: 'Move the bandit first.',
+      gold: 'Waiting for players to choose their gold.',
       steal: 'Choose who to steal from first.',
       roadBuilding: 'Place your free roads first.',
       main: 'You have already rolled.',
@@ -336,6 +438,10 @@ export function placeSetupRoad(state, pid, eid) {
   state.roads[eid] = pid;
   state.players[pid].pieces.road--;
   log(state, `${state.players[pid].name} builds a road.`, pid, 'build');
+  finishSetupTurn(state);
+}
+
+function finishSetupTurn(state) {
   state.setup.index++;
   state.setup.lastVertex = null;
   if (state.setup.index >= state.setup.order.length) {
@@ -348,6 +454,20 @@ export function placeSetupRoad(state, pid, eid) {
     state.step = 'settlement';
     state.current = state.setup.order[state.setup.index];
   }
+}
+
+/** With island seas, the second piece of a setup turn can be a ship instead of a road. */
+export function placeSetupShip(state, pid, eid) {
+  if (state.phase !== 'setup' || state.step !== 'road') fail('Place a settlement first.');
+  if (state.current !== pid) fail("It's not your turn.");
+  if (!canPlaceShip(state, pid, eid, { fromVertex: state.setup.lastVertex })) {
+    fail('Your ship must touch the settlement you just placed, on the water.');
+  }
+  state.ships[eid] = pid;
+  state.shipBuilt[eid] = 0;
+  state.players[pid].pieces.ship--;
+  log(state, `${state.players[pid].name} builds a ship.`, pid, 'build');
+  finishSetupTurn(state);
 }
 
 function terrainResource(terrain) {
@@ -385,6 +505,7 @@ export function rollDice(state, pid, dice = null, rng = mathRng) {
   }
   produce(state, total);
   state.step = 'main';
+  if (Object.keys(state.goldPicks || {}).length) state.step = 'gold';
   return d;
 }
 
@@ -395,6 +516,14 @@ function produce(state, total) {
     if (hex.number !== total) continue;
     hexes.push(hex.id);
     if (hex.id === state.robber) continue;
+    if (hex.terrain === 'gold') {
+      // Gold pays any resource: owed now, chosen in the 'gold' step.
+      for (const v of hex.vertices) {
+        const b = state.buildings[v];
+        if (b) state.goldPicks[b.player] = (state.goldPicks[b.player] || 0) + (b.type === 'city' ? 2 : 1);
+      }
+      continue;
+    }
     const r = terrainResource(hex.terrain);
     for (const v of hex.vertices) {
       const b = state.buildings[v];
@@ -424,7 +553,31 @@ function produce(state, total) {
     if (handTotal(hand)) log(state, `${state.players[pid].name} collects ${formatHand(hand)}.`, pid, 'produce');
   });
   state.lastProduction = { total, hexes, blocked: hexes.includes(state.robber) ? state.robber : null, gained };
-  if (!gained.some((h) => handTotal(h))) log(state, 'No one collects anything.', null, 'produce');
+  const gold = Object.keys(state.goldPicks || {});
+  if (gold.length) log(state, `Gold! ${gold.map((id) => state.players[id].name).join(', ')} choose${gold.length === 1 ? 's' : ''} resources.`, null, 'produce');
+  else if (!gained.some((h) => handTotal(h))) log(state, 'No one collects anything.', null, 'produce');
+}
+
+/** How many gold resources `pid` can take now (the bank may run short). */
+export function goldOwed(state, pid) {
+  const n = (state.goldPicks || {})[pid] || 0;
+  return Math.min(n, handTotal(state.bank));
+}
+
+/** A player paid by a gold field picks the resources they want. */
+export function chooseGold(state, pid, hand) {
+  if (state.phase !== 'play' || state.step !== 'gold' || !state.goldPicks[pid]) fail('You have no gold to spend.');
+  const n = goldOwed(state, pid);
+  if (handTotal(hand) !== n) fail(`Choose ${n} resource${n === 1 ? '' : 's'}.`);
+  for (const r of RESOURCES) if ((hand[r] || 0) > state.bank[r]) fail(`The bank does not have enough ${RESOURCE_INFO[r].label}.`);
+  const p = state.players[pid];
+  for (const r of RESOURCES) {
+    p.resources[r] += hand[r] || 0;
+    state.bank[r] -= hand[r] || 0;
+  }
+  delete state.goldPicks[pid];
+  log(state, n ? `${p.name} takes ${formatHand(hand)} from the gold field.` : `${p.name} finds the bank empty.`, pid, 'produce');
+  if (!Object.keys(state.goldPicks).length) state.step = 'main';
 }
 
 export function discard(state, pid, hand) {
@@ -454,7 +607,20 @@ export function moveRobber(state, pid, hexId) {
   const hex = state.board.hexes[hexId];
   const where = hex.number ? `${TERRAIN_INFO[hex.terrain].label} (${hex.number})` : 'the Desert';
   log(state, `${state.players[pid].name} moves the bandit to ${where}.`, pid, 'robber');
-  const targets = stealCandidates(state, hexId, pid);
+  stealFromOne(state, pid, stealCandidates(state, hexId, pid));
+}
+
+/** With island seas, a 7 or a Knight can move the pirate instead of the bandit. */
+export function movePirate(state, pid, seaId) {
+  requireTurn(state, pid, ['robber']);
+  if (!isSea(state) || !state.board.seas[seaId]) fail('The pirate sails on sea hexes only.');
+  if (seaId === state.pirate) fail('The pirate must move to a different sea hex.');
+  state.pirate = seaId;
+  log(state, `${state.players[pid].name} moves the pirate.`, pid, 'robber');
+  stealFromOne(state, pid, pirateCandidates(state, seaId, pid));
+}
+
+function stealFromOne(state, pid, targets) {
   if (targets.length === 0) {
     state.step = state.resume || 'main';
     state.resume = null;
@@ -501,14 +667,67 @@ export function buildRoad(state, pid, eid) {
   p.pieces.road--;
   log(state, `${p.name} builds a road${free ? ' (free)' : ''}.`, pid, 'build');
   updateLongestRoad(state);
-  if (free) {
-    state.freeRoads--;
-    if (state.freeRoads <= 0 || p.pieces.road <= 0 || !validRoadSpots(state, pid).length) {
-      state.freeRoads = 0;
-      state.step = state.resume || 'main';
-      state.resume = null;
-    }
+  if (free) afterFreePiece(state, pid);
+  checkWinner(state);
+}
+
+/** Free roads (and ships, with island seas) can still be placed. */
+export function freePieceSpots(state, pid) {
+  const p = state.players[pid];
+  return (p.pieces.road > 0 && validRoadSpots(state, pid).length > 0) ||
+    (isSea(state) && p.pieces.ship > 0 && validShipSpots(state, pid).length > 0);
+}
+
+function afterFreePiece(state, pid) {
+  state.freeRoads--;
+  if (state.freeRoads <= 0 || !freePieceSpots(state, pid)) {
+    state.freeRoads = 0;
+    state.step = state.resume || 'main';
+    state.resume = null;
   }
+}
+
+export function buildShip(state, pid, eid) {
+  const free = state.phase === 'play' && state.step === 'roadBuilding';
+  requireTurn(state, pid, free ? ['roadBuilding'] : ['main', 'specialBuild']);
+  if (!isSea(state)) fail('Ships sail only on the island seas map.');
+  const p = state.players[pid];
+  if (p.pieces.ship <= 0) fail('You have no ships left.');
+  if (!free && !canAfford(p.resources, COSTS.ship)) fail('A ship costs 1 Lumber and 1 Wool.');
+  if (!canPlaceShip(state, pid, eid)) {
+    const e = state.board.edges[eid];
+    if (e && state.pirate !== null && e.seas.includes(state.pirate)) fail('Ships cannot be placed next to the pirate.');
+    fail('Ships go on the water and must connect to your own ship, settlement or city.');
+  }
+  if (!free) pay(state, pid, COSTS.ship);
+  state.ships[eid] = pid;
+  state.shipBuilt[eid] = state.turn;
+  p.pieces.ship--;
+  log(state, `${p.name} builds a ship${free ? ' (free)' : ''}.`, pid, 'build');
+  updateLongestRoad(state);
+  if (free) afterFreePiece(state, pid);
+  checkWinner(state);
+}
+
+/** Move one ship at the open end of a route to another legal spot. */
+export function moveShip(state, pid, from, to) {
+  requireTurn(state, pid, ['main']);
+  if (!isSea(state)) fail('Ships sail only on the island seas map.');
+  if (state.ships[from] !== pid) fail('Choose one of your ships.');
+  if (state.shipMoved === state.turn) fail('You can move only one ship a turn.');
+  if (state.shipBuilt[from] === state.turn) fail('A ship cannot move on the turn it was built.');
+  if (!movableShips(state, pid).includes(from)) {
+    const e = state.board.edges[from];
+    if (state.pirate !== null && e.seas.includes(state.pirate)) fail('The pirate is blocking that ship.');
+    fail('Only the ship at the open end of a route can move.');
+  }
+  if (!shipMoveTargets(state, pid, from).includes(to)) fail('The ship cannot sail there.');
+  delete state.ships[from];
+  delete state.shipBuilt[from];
+  state.ships[to] = pid;
+  state.shipMoved = state.turn;
+  log(state, `${state.players[pid].name} moves a ship.`, pid, 'build');
+  updateLongestRoad(state);
   checkWinner(state);
 }
 
@@ -524,8 +743,23 @@ export function buildSettlement(state, pid, vid) {
   state.buildings[vid] = { player: pid, type: 'settlement' };
   p.pieces.settlement--;
   log(state, `${p.name} builds a settlement.`, pid, 'build');
+  islandReward(state, pid, vid);
   updateLongestRoad(state); // a settlement can cut an opponent's road
   checkWinner(state);
+}
+
+// Island seas: the first settlement a player builds on each small island
+// earns bonus points.
+function islandReward(state, pid, vid) {
+  if (!isSea(state)) return;
+  const p = state.players[pid];
+  for (const h of state.board.vertices[vid].hexes) {
+    const island = state.board.hexes[h].island;
+    if (island > 0 && !p.islands.includes(island)) {
+      p.islands.push(island);
+      log(state, `${p.name} settles a new island: +${SEA_SPEC.islandBonus} points.`, pid, 'award');
+    }
+  }
 }
 
 export function buildCity(state, pid, vid) {
@@ -585,10 +819,9 @@ export function playKnight(state, pid) {
 export function playRoadBuilding(state, pid) {
   requireTurn(state, pid, ['preroll', 'main']);
   const p = state.players[pid];
-  if (p.pieces.road <= 0) fail('You have no roads left to place.');
-  if (!validRoadSpots(state, pid).length) fail('There is nowhere to build a road.');
+  if (!freePieceSpots(state, pid)) fail(isSea(state) ? 'There is nowhere to build a road or ship.' : 'There is nowhere to build a road.');
   takeDevCard(state, pid, 'roadBuilding');
-  state.freeRoads = Math.min(2, p.pieces.road);
+  state.freeRoads = Math.min(2, p.pieces.road + (isSea(state) ? p.pieces.ship : 0));
   state.resume = state.step;
   state.step = 'roadBuilding';
   log(state, `${p.name} plays Road Building.`, pid, 'dev');
@@ -714,6 +947,58 @@ export function cancelTrade(state, pid) {
   if (state.offer && state.offer.from === pid) state.offer = null;
 }
 
+// ---------------------------------------------------------------------------
+// Development card swaps
+//
+// The current player may offer to swap development cards with another
+// player. It follows one fixed path: propose, the other player accepts, then
+// the proposer confirms. Both need at least one development card, and neither
+// chooses: one random card from each hand changes sides. A card received this
+// way counts as new, so it cannot be played on the turn it arrives.
+
+export function proposeDevSwap(state, pid, target) {
+  requireTurn(state, pid, ['main']);
+  const p = state.players[pid];
+  const q = state.players[target];
+  if (!q || target === pid) fail('Choose another player to swap with.');
+  if (!p.dev.length) fail('You need at least one development card to swap.');
+  if (!q.dev.length) fail(`${q.name} has no development cards to swap.`);
+  state.devSwapSeq = (state.devSwapSeq || 0) + 1;
+  state.devSwap = { id: state.devSwapSeq, from: pid, to: target, status: 'pending' };
+  log(state, `${p.name} offers ${q.name} a swap of one random development card each.`, pid, 'trade');
+}
+
+export function respondDevSwap(state, pid, accept) {
+  const sw = state.devSwap;
+  if (state.phase !== 'play' || !sw || sw.status !== 'pending') fail('That swap is no longer open.');
+  if (sw.to !== pid) fail('That swap was not offered to you.');
+  if (accept && !state.players[pid].dev.length) fail('You have no development cards to swap.');
+  sw.status = accept ? 'accept' : 'decline';
+  log(state, `${state.players[pid].name} ${accept ? 'accepts' : 'declines'} the swap.`, pid, 'trade');
+}
+
+export function confirmDevSwap(state, pid, rng = mathRng) {
+  requireTurn(state, pid, ['main']);
+  const sw = state.devSwap;
+  if (!sw || sw.from !== pid) fail('There is no swap to confirm.');
+  if (sw.status !== 'accept') fail(`${state.players[sw.to].name} has not accepted the swap.`);
+  const p = state.players[pid];
+  const q = state.players[sw.to];
+  if (!p.dev.length || !q.dev.length) { state.devSwap = null; fail('Both players need a development card to swap.'); }
+  const a = p.dev.splice(rng.int(p.dev.length), 1)[0];
+  const b = q.dev.splice(rng.int(q.dev.length), 1)[0];
+  p.dev.push({ type: b.type, turn: state.turn });
+  q.dev.push({ type: a.type, turn: state.turn });
+  state.devSwap = null;
+  state.lastDevSwap = { seq: state.seq + 1, from: pid, to: q.id, fromGot: b.type, toGot: a.type };
+  log(state, `${p.name} and ${q.name} swap a random development card.`, pid, 'trade');
+  checkWinner(state);
+}
+
+export function cancelDevSwap(state, pid) {
+  if (state.devSwap && state.devSwap.from === pid) state.devSwap = null;
+}
+
 /**
  * A copy of the state safe to send to one player over the network: other
  * players' cards and the deck order are hidden.
@@ -730,6 +1015,13 @@ export function redactFor(state, seat) {
       p.dev = p.dev.map((c) => ({ type: 'hidden', turn: c.turn }));
     }
     if (copy.lastSteal && copy.lastSteal.thief !== seat && copy.lastSteal.victim !== seat) copy.lastSteal.resource = null;
+    if (copy.lastDevSwap) {
+      // Each card is known to the player who gave it and the one who got it.
+      if (copy.lastDevSwap.from !== seat && copy.lastDevSwap.to !== seat) {
+        copy.lastDevSwap.fromGot = null;
+        copy.lastDevSwap.toGot = null;
+      }
+    }
     if (copy.lastDuel && copy.lastDuel.winner !== seat && copy.lastDuel.loser !== seat) copy.lastDuel.resource = null;
   } else {
     for (const p of copy.players) delete p.clientId;
@@ -765,6 +1057,7 @@ export function startDuel(state, pid, target, { now = Date.now(), bot = false } 
   if (state.duelTurn === state.turn) fail('You can only fight one duel a turn.');
   if (target === pid || !state.players[target]) fail('Choose another player to duel.');
   state.offer = null;
+  state.devSwap = null;
   state.duel = { id: state.seq + 1, a: pid, b: target, startAt: now, bot: !!bot };
   state.duelTurn = state.turn;
   log(state, `${state.players[pid].name} challenges ${state.players[target].name} to a duel.`, pid, 'system');
@@ -806,6 +1099,7 @@ export function endTurn(state, pid) {
   requireTurn(state, pid, ['main', 'specialBuild']);
   const n = state.players.length;
   state.offer = null;
+  state.devSwap = null;
   if (state.step === 'main' && usesSpecialBuild(state)) {
     // Special building phase: each other player in turn may build or buy.
     state.specialBuild = { from: pid, queue: Array.from({ length: n - 1 }, (_, i) => (pid + 1 + i) % n) };
@@ -835,6 +1129,7 @@ export function endTurn(state, pid) {
 export function pendingActors(state) {
   if (state.phase === 'over' || state.duel) return [];
   if (state.phase === 'play' && state.step === 'discard') return Object.keys(state.discards).map(Number);
+  if (state.phase === 'play' && state.step === 'gold') return Object.keys(state.goldPicks).map(Number);
   return [state.current];
 }
 

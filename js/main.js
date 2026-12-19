@@ -1,7 +1,7 @@
 // App controller: setup screen, game screen, dialogs and computer turns.
 
 import {
-  GAME_TITLE, RESOURCES, RESOURCE_INFO, COSTS, DEV_INFO, PLAYER_COLORS, DEFAULT_NAMES, DEV_DECK, boardSpec,
+  GAME_TITLE, RESOURCES, RESOURCE_INFO, COSTS, DEV_INFO, PLAYER_COLORS, DEFAULT_NAMES, DEV_DECK, boardSpec, SEA_SPEC,
 } from './constants.js';
 import { generateBoard } from './board.js';
 import { randomSeed } from './rng.js';
@@ -141,7 +141,7 @@ function renderSetupInner() {
   const hosting = app.net && app.net.role === 'host';
   const saved = loadSavedGame();
   const board = generateBoard(c);
-  const shuffled = c.shape === 'random' || c.layout === 'random';
+  const shuffled = c.seas || c.shape === 'random' || c.layout === 'random';
   const online = app.setupMode === 'online';
 
   let body;
@@ -232,10 +232,11 @@ function playersField(hosting) {
 }
 
 function maxPlayers(cfg) {
-  return boardSpec(cfg.size).maxPlayers;
+  return cfg.seas ? SEA_SPEC.maxPlayers : boardSpec(cfg.size).maxPlayers;
 }
 
 function mapLabel(cfg) {
+  if (cfg.seas) return `Island seas · seed <code>${esc(cfg.seed)}</code>`;
   const shuffled = cfg.shape === 'random' || cfg.layout === 'random';
   const size = cfg.size === 'large' ? 'large ' : '';
   const shape = `${cfg.shape === 'classic' ? 'Classic' : 'Random'} ${size}island`;
@@ -243,6 +244,7 @@ function mapLabel(cfg) {
 }
 
 function mapFacts(cfg) {
+  if (cfg.seas) return '1 main island · 4 small islands · ships, gold fields and a pirate';
   const spec = boardSpec(cfg.size);
   return `${spec.tiles} tiles · ${spec.harbors.length} harbors${cfg.lakes ? ' · lake shores trade 3:1' : ' · 6 and 8 never touch'}`;
 }
@@ -251,7 +253,39 @@ function mapFields(c, shuffled) {
   // Players who can't be dropped (the host and people who joined online)
   // decide whether the island can shrink back to four seats.
   const fixedSeats = c.players.filter((p) => p.host || p.remote).length;
-  return `<div class="field two">
+  const modeField = `<div class="field">
+      <div class="field-label">Game</div>
+      <div class="seg">
+        <button class="${!c.seas ? 'on' : ''}" data-action="set-seas" data-v="0">Island <span class="seg-sub">base game</span></button>
+        <button class="${c.seas ? 'on' : ''}" data-action="set-seas" data-v="1" ${fixedSeats > 4 ? 'disabled title="More than four people have joined"' : ''}>Island seas <span class="seg-sub">ships · 2–4</span></button>
+      </div>
+      ${c.seas ? '<p class="hint">Start on the main island, then build ships to reach four small islands. Your first settlement on each small island is worth 2 bonus points. Gold fields pay any resource, and the pirate raids ships. Played to 14 points.</p>' : ''}
+    </div>`;
+  if (c.seas) {
+    return `${modeField}
+    <div class="field two">
+      <div>
+        <div class="field-label">Map seed</div>
+        <div class="seed-row">
+          <input class="seed" value="${esc(c.seed)}" maxlength="12" spellcheck="false" aria-label="Map seed">
+          <button class="icon-btn" data-action="reroll" title="New random map" aria-label="New random map">${icon('refresh', { size: 17 })}</button>
+        </div>
+      </div>
+      <div>
+        <div class="field-label">Points to win</div>
+        <div class="seg">
+          ${[12, 14, 16].map((n) => `<button class="${c.target === n ? 'on' : ''}" data-action="set-target" data-v="${n}">${n}</button>`).join('')}
+        </div>
+      </div>
+    </div>
+    <div class="field">
+      <div class="field-label">Turn timer</div>
+      <div class="seg">
+        ${TURN_TIMES.map((n) => `<button class="${(c.turnTime || 0) === n ? 'on' : ''}" data-action="set-timer" data-v="${n}">${timerLabel(n)}</button>`).join('')}
+      </div>
+    </div>`;
+  }
+  return `${modeField}<div class="field two">
       <div>
         <div class="field-label">Island size</div>
         <div class="seg">
@@ -455,6 +489,15 @@ function handleSetupClick(t) {
     case 'set-lakes':
       c.lakes = t.dataset.v === '1';
       break;
+    case 'set-seas':
+      c.seas = t.dataset.v === '1';
+      if (c.seas) {
+        c.target = SEA_SPEC.target;
+        for (let k = c.players.length - 1; k >= 0 && c.players.length > maxPlayers(c); k--) {
+          if (!c.players[k].host && !c.players[k].remote) c.players.splice(k, 1);
+        }
+      } else if (c.target > 12) c.target = 10;
+      break;
     case 'set-timer':
       c.turnTime = Number(t.dataset.v);
       break;
@@ -522,6 +565,7 @@ function resumeGame(state) {
   app.trade = null;
   app.lastSeenSteal = state.lastSteal ? state.lastSteal.seq : 0;
   app.lastSeenDuel = state.lastDuel ? state.lastDuel.seq : 0;
+  app.lastSeenSwap = state.lastDevSwap ? state.lastDevSwap.seq : 0;
   app.resultsDismissed = false;
   app.lastDevCount = null;
   app.pieces = null;
@@ -572,7 +616,7 @@ function actingHuman() {
   const s = S();
   if (s.phase === 'over') return null;
   const actors = G.pendingActors(s);
-  if (s.phase === 'play' && s.step === 'discard') {
+  if (s.phase === 'play' && (s.step === 'discard' || s.step === 'gold')) {
     if (!app.net && actors.some((id) => s.players[id].ai)) return null; // computers first
     const mine = actors.filter(isLocal);
     return mine.length ? mine[0] : null;
@@ -598,15 +642,51 @@ function boardTargets() {
   if (pid === null || app.modal) return {};
   if (s.phase === 'setup') {
     if (s.step === 'settlement') return { vertices: new Set(G.validSettlementSpots(s, pid, { setup: true })) };
-    return { edges: new Set(G.validRoadSpots(s, pid, { fromVertex: s.setup.lastVertex })) };
+    const from = { fromVertex: s.setup.lastVertex };
+    return { edges: new Set(pieceKind(s, pid, from) === 'ship' ? G.validShipSpots(s, pid, from) : G.validRoadSpots(s, pid, from)) };
   }
-  if (s.step === 'robber') return { hexes: new Set(s.board.hexes.map((h) => h.id).filter((id) => id !== s.robber)) };
-  if (s.step === 'roadBuilding') return { edges: new Set(G.validRoadSpots(s, pid)) };
+  if (s.step === 'robber') {
+    const t = { hexes: new Set(s.board.hexes.map((h) => h.id).filter((id) => id !== s.robber)) };
+    if (G.isSea(s)) t.seas = new Set(s.board.seas.map((h) => h.id).filter((id) => id !== s.pirate));
+    return t;
+  }
+  if (s.step === 'roadBuilding') return { edges: new Set(pieceKind(s, pid) === 'ship' ? G.validShipSpots(s, pid) : G.validRoadSpots(s, pid)) };
   if (s.step !== 'main' && s.step !== 'specialBuild') return {};
   if (app.mode === 'road') return { edges: new Set(G.validRoadSpots(s, pid)) };
+  if (app.mode === 'ship') return { edges: new Set(G.validShipSpots(s, pid)) };
+  if (app.mode === 'move-ship') {
+    return app.moveFrom === null || app.moveFrom === undefined
+      ? { edges: new Set(G.movableShips(s, pid)), picking: true }
+      : { edges: new Set(G.shipMoveTargets(s, pid, app.moveFrom)) };
+  }
   if (app.mode === 'settlement') return { vertices: new Set(G.validSettlementSpots(s, pid)) };
   if (app.mode === 'city') return { vertices: new Set(G.validCitySpots(s, pid)) };
   return {};
+}
+
+/**
+ * Island seas: whether the next free piece (setup, Road Building) is a road
+ * or a ship. The player toggles it; if only one kind fits, that one.
+ */
+function pieceKind(s, pid, opts) {
+  if (!G.isSea(s)) return 'road';
+  const p = s.players[pid];
+  const roads = p.pieces.road > 0 && G.validRoadSpots(s, pid, opts).length > 0;
+  const ships = p.pieces.ship > 0 && G.validShipSpots(s, pid, opts).length > 0;
+  if (!ships) return 'road';
+  if (!roads) return 'ship';
+  return app.piece === 'ship' ? 'ship' : 'road';
+}
+
+function pieceToggle(s, pid, opts) {
+  if (!G.isSea(s)) return '';
+  const p = s.players[pid];
+  const roads = p.pieces.road > 0 && G.validRoadSpots(s, pid, opts).length > 0;
+  const ships = p.pieces.ship > 0 && G.validShipSpots(s, pid, opts).length > 0;
+  if (!roads || !ships) return '';
+  const k = pieceKind(s, pid, opts);
+  return `<div class="seg small piece-toggle"><button class="${k === 'road' ? 'on' : ''}" data-action="piece" data-v="road">${icon('road', { size: 14 })}Road</button>
+    <button class="${k === 'ship' ? 'on' : ''}" data-action="piece" data-v="ship">${icon('ship', { size: 14 })}Ship</button></div>`;
 }
 
 function stepText() {
@@ -617,6 +697,7 @@ function stepText() {
   if (s.phase === 'setup') {
     const round = s.setup.index < s.players.length ? 'first' : 'second';
     if (s.step === 'settlement') return you ? `Place your ${round} settlement` : `${esc(p.name)} is placing a settlement`;
+    if (G.isSea(s)) return you ? 'Place a road or ship touching it' : `${esc(p.name)} is placing a road or ship`;
     return you ? 'Place a road touching it' : `${esc(p.name)} is placing a road`;
   }
   switch (s.step) {
@@ -625,12 +706,23 @@ function stepText() {
       const names = Object.keys(s.discards).map((id) => esc(s.players[id].name));
       return `Waiting for ${names.join(', ')} to discard`;
     }
-    case 'robber': return you ? 'Move the bandit to a new hex' : `${esc(p.name)} is moving the bandit`;
+    case 'robber':
+      if (G.isSea(s)) return you ? 'Move the bandit to a land hex, or the pirate to a sea hex' : `${esc(p.name)} is moving the bandit or the pirate`;
+      return you ? 'Move the bandit to a new hex' : `${esc(p.name)} is moving the bandit`;
+    case 'gold': {
+      const names = Object.keys(s.goldPicks).map((id) => esc(s.players[id].name));
+      return `Waiting for ${names.join(', ')} to choose gold`;
+    }
     case 'steal': return you ? 'Choose a player to steal from' : `${esc(p.name)} is stealing`;
-    case 'roadBuilding': return you ? `Place ${s.freeRoads} free road${s.freeRoads > 1 ? 's' : ''}` : `${esc(p.name)} is building roads`;
+    case 'roadBuilding': {
+      const what = G.isSea(s) ? `road${s.freeRoads > 1 ? 's or ships' : ' or ship'}` : `road${s.freeRoads > 1 ? 's' : ''}`;
+      return you ? `Place ${s.freeRoads} free ${what}` : `${esc(p.name)} is building roads`;
+    }
     default:
       if (!you) return s.step === 'specialBuild' ? `${esc(p.name)} may build between turns` : `${esc(p.name)} is taking their turn`;
       if (app.mode === 'road') return 'Choose where to build a road';
+      if (app.mode === 'ship') return 'Choose where to build a ship';
+      if (app.mode === 'move-ship') return app.moveFrom === null || app.moveFrom === undefined ? 'Choose a ship to move (one at the open end of a route)' : 'Choose where the ship sails to';
       if (app.mode === 'settlement') return 'Choose where to build a settlement';
       if (app.mode === 'city') return 'Choose a settlement to upgrade';
       if (s.step === 'specialBuild') return 'Between turns: build or buy a card, then press Done';
@@ -670,7 +762,7 @@ function renderGame() {
     <main class="board-area">
       ${renderPrompt(targets)}
       <div class="board-holder ${Object.keys(targets).length ? 'interactive' : ''}">
-        ${renderBoard(s.board, s, { targets, targetColor: cur.colorHex, production: s.lastProduction, fresh: freshPieces(s) })}
+        ${renderBoard(s.board, s, { targets, targetColor: cur.colorHex, production: s.lastProduction, fresh: freshPieces(s), shipMarks: app.mode === 'move-ship' && app.moveFrom !== null && app.moveFrom !== undefined ? new Set([app.moveFrom]) : null })}
       </div>
     </main>
 
@@ -716,10 +808,11 @@ function renderPlayerCard(p, viewer) {
       <span title="Resource cards" class="${cards > 7 ? 'warn' : ''}">${icon('card', { size: 16 })}${cards}</span>
       <span title="Development cards">${icon('dev', { size: 16 })}${p.dev.length}</span>
       <span title="Knights played">${icon('knight', { size: 16 })}${p.knights}</span>
-      <span title="Longest road length">${icon('road', { size: 16, strokeWidth: 1.3 })}${p.roadLength}</span>
+      <span title="${G.isSea(s) ? 'Longest trade route (roads and ships)' : 'Longest road length'}">${icon('road', { size: 16, strokeWidth: 1.3 })}${p.roadLength}</span>
+      ${G.isSea(s) ? `<span title="Small islands settled (2 bonus points each)">${icon('island', { size: 16 })}${(p.islands || []).length}</span>` : ''}
     </div>
     ${s.longestRoad === p.id || s.largestArmy === p.id || (own && hidden) || needDiscard ? `<div class="pcard-badges">
-      ${s.longestRoad === p.id ? `<span class="badge">${icon('trophy', { size: 13 })}Longest Road</span>` : ''}
+      ${s.longestRoad === p.id ? `<span class="badge">${icon('trophy', { size: 13 })}${G.routeAward(s)}</span>` : ''}
       ${s.largestArmy === p.id ? `<span class="badge">${icon('trophy', { size: 13 })}Largest Army</span>` : ''}
       ${own && hidden && s.phase !== 'over' ? `<span class="badge quiet">+${hidden} hidden VP</span>` : ''}
       ${needDiscard ? `<span class="badge warn">Discarding ${s.discards[p.id]}</span>` : ''}
@@ -733,7 +826,9 @@ function renderPrompt(targets) {
   const you = controller() !== null;
   let extra = '';
   if (you && app.mode) extra = `<button class="btn small" data-action="cancel-mode">Cancel</button>`;
-  if (you && s.step === 'roadBuilding' && targets.edges && !targets.edges.size) {
+  if (you && s.phase === 'setup' && s.step === 'road') extra = pieceToggle(s, s.current, { fromVertex: s.setup.lastVertex });
+  if (you && s.step === 'roadBuilding') extra = pieceToggle(s, s.current);
+  if (you && s.step === 'roadBuilding' && targets.edges && !targets.edges.size && !G.freePieceSpots(s, s.current)) {
     extra = `<button class="btn small" data-action="skip-roads">Done</button>`;
   }
   const active = you && (Object.keys(targets).length || s.phase === 'setup');
@@ -748,10 +843,11 @@ function renderCosts() {
     ['city', 'City', COSTS.city, '2 VP · doubles production'],
     ['dev', 'Development card', COSTS.dev, 'Knight, progress or VP'],
   ];
+  if (G.isSea(S())) rows.splice(1, 0, ['ship', 'Ship', COSTS.ship, 'Sails to new islands']);
   return `<section class="panel costs">
     <h3>Building costs</h3>
     ${rows.map(([k, label, cost, note]) => `<div class="cost-row">
-      <span class="cost-name">${icon(k === 'dev' ? 'dev' : k, { size: 17 })}<span>${label}<small>${note}</small></span></span>
+      <span class="cost-name">${icon(k, { size: 17 })}<span>${label}<small>${note}</small></span></span>
       <span class="cost-res">${Object.entries(cost).flatMap(([r, n]) => Array(n).fill(r)).map((r) => `<span class="pip-res" style="--rc:${RESOURCE_INFO[r].color}" title="${RESOURCE_INFO[r].label}">${icon(r, { size: 13, strokeWidth: 2 })}</span>`).join('')}</span>
     </div>`).join('')}
   </section>`;
@@ -863,6 +959,11 @@ function renderActions(ctrl) {
       why: !canBuild ? 'Not now' : reason(p.pieces.road > 0, 'No roads left') || reason(G.canAfford(p.resources, COSTS.road), 'Not enough resources') || reason(G.validRoadSpots(s, p.id).length, 'Nowhere to build'),
       left: p ? p.pieces.road : null,
     },
+    ...(G.isSea(s) ? [{
+      k: 'ship', label: 'Ship', cost: COSTS.ship,
+      why: !canBuild ? 'Not now' : reason(p.pieces.ship > 0, 'No ships left') || reason(G.canAfford(p.resources, COSTS.ship), 'Not enough resources') || reason(G.validShipSpots(s, p.id).length, 'Nowhere to sail'),
+      left: p ? p.pieces.ship : null,
+    }] : []),
     {
       k: 'settlement', label: 'Settlement', cost: COSTS.settlement,
       why: !canBuild ? 'Not now' : reason(p.pieces.settlement > 0, 'No settlements left') || reason(G.canAfford(p.resources, COSTS.settlement), 'Not enough resources') || reason(G.validSettlementSpots(s, p.id).length, 'No legal spot — build roads first'),
@@ -883,8 +984,11 @@ function renderActions(ctrl) {
       <span class="abtn-top">${icon(it.k, { size: 17 })}<span>${it.label}</span></span>
       <span class="abtn-cost">${costChips(it.cost)}${it.left !== null ? `<small title="${it.left} left">${it.left}</small>` : ''}</span>
     </button>`).join('');
-  return `<div class="actions">
-    ${builds}
+  const moveWhy = !main ? 'Not now' : s.shipMoved === s.turn ? 'One ship move a turn' : G.movableShips(s, p.id).length ? '' : 'No ship can move';
+  const move = G.isSea(s) ? `<button class="abtn plain ${app.mode === 'move-ship' ? 'on' : ''}" data-action="mode" data-mode="move-ship" ${moveWhy ? 'disabled' : ''} title="${esc(moveWhy || 'Move the ship at the open end of a route')}">
+      <span class="abtn-top">${icon('ship', { size: 17 })}<span>Move</span></span><span class="abtn-sub">1 ship a turn</span></button>` : '';
+  return `<div class="actions ${G.isSea(s) ? 'sea' : ''}">
+    ${builds}${move}
     <button class="abtn plain" data-action="trade" ${main ? '' : 'disabled'} title="Trade with the bank, harbors or players">
       <span class="abtn-top">${icon('trade', { size: 17 })}<span>Trade</span></span><span class="abtn-sub">Bank · players</span></button>
     <button class="abtn end" data-action="end-turn" ${canBuild ? '' : 'disabled'} title="${between ? 'Finish building (E)' : 'End your turn (E)'}">
@@ -960,11 +1064,22 @@ function forcedModal() {
     }
     return app.modal;
   }
+  if (s.step === 'gold' && s.goldPicks[who]) {
+    if (!app.modal || app.modal.type !== 'gold' || app.modal.pid !== who) return { type: 'gold', pid: who, pick: G.emptyHand() };
+    return app.modal;
+  }
   if (s.step === 'steal' && who === s.current) return { type: 'steal' };
   return null;
 }
 
 /** Online: a trade offer waiting for this player's answer. */
+/** Online: a development card swap waiting for this player's answer. */
+function devSwapWaiting() {
+  const s = S();
+  return !!(app.net && s && s.phase === 'play' && s.devSwap && s.devSwap.status === 'pending' &&
+    s.devSwap.to === app.net.seat && app.devSwapDismissed !== s.devSwap.id);
+}
+
 function offerWaiting() {
   const s = S();
   return !!(app.net && s && s.phase === 'play' && s.offer && s.offer.responses[app.net.seat] === 'pending' &&
@@ -985,6 +1100,8 @@ function renderModal() {
   if (forced && (!app.modal || app.modal.type !== forced.type)) app.modal = forced;
   if (!forced && app.screen === 'game' && offerWaiting() && (!app.modal || app.modal.type === 'offer')) app.modal = { type: 'offer' };
   if (app.modal && app.modal.type === 'offer' && !offerWaiting()) app.modal = null;
+  if (!forced && app.screen === 'game' && devSwapWaiting() && (!app.modal || ['offer', 'devswap'].includes(app.modal.type))) app.modal = { type: 'devswap' };
+  if (app.modal && app.modal.type === 'devswap' && !devSwapWaiting()) app.modal = null;
   const m = app.modal;
   if (!m) { app.renderedModal = null; return ''; }
   const html = modalHtml(m);
@@ -999,10 +1116,12 @@ function modalHtml(m) {
     case 'rules': return renderRules();
     case 'menu': return renderMenu();
     case 'discard': return renderDiscard(m);
+    case 'gold': return renderGold(m);
     case 'steal': return renderSteal();
     case 'trade': return renderTrade();
     case 'duel': return renderDuelPicker();
     case 'offer': return renderOfferPrompt();
+    case 'devswap': return renderDevSwapPrompt();
     case 'dev': return renderDevModal(m);
     case 'gameover': return renderGameOver();
     case 'confirm-new': return modalFrame(isHost() ? 'End the online game?' : 'Start a new game?', `<p>${isHost() ? 'The room closes and everyone returns to the start screen.' : 'The current game will be lost.'}</p>`, {
@@ -1022,6 +1141,19 @@ function stepper(kind, r, n, max) {
     </div>
     ${max !== Infinity ? `<small class="muted">of ${max}</small>` : ''}
   </div>`;
+}
+
+function renderGold(m) {
+  const s = S();
+  const p = s.players[m.pid];
+  const need = G.goldOwed(s, m.pid);
+  const picked = G.handTotal(m.pick);
+  const body = `<p>${esc(p.name)} collects from a gold field. Take <b>${need}</b> resource${need === 1 ? '' : 's'} of your choice from the bank.</p>
+    <div class="steppers">${RESOURCES.map((r) => stepper('gold', r, m.pick[r], Math.min(s.bank[r], need))).join('')}</div>`;
+  return modalFrame('Gold!', body, {
+    closable: false,
+    foot: `<span class="muted">${picked} of ${need} chosen</span><button class="btn primary" data-action="confirm-gold" ${picked === need ? '' : 'disabled'}>Take ${need}</button>`,
+  });
 }
 
 function renderDiscard(m) {
@@ -1091,6 +1223,7 @@ function renderTrade() {
   const tabs = `<div class="seg tabs">
     <button class="${t.tab === 'bank' ? 'on' : ''}" data-action="trade-tab" data-v="bank">Bank &amp; harbors</button>
     <button class="${t.tab === 'players' ? 'on' : ''}" data-action="trade-tab" data-v="players">Players</button>
+    <button class="${t.tab === 'dev' ? 'on' : ''}" data-action="trade-tab" data-v="dev">Development cards</button>
   </div>`;
   let body;
   let foot = '';
@@ -1113,6 +1246,8 @@ function renderTrade() {
     else body = handStrip(p) + body;
     foot = `${duelButton()}<button class="btn" data-action="close-modal">Done</button>
       <button class="btn primary" data-action="bank-trade" ${ready ? '' : 'disabled'}>${ready ? `Trade ${ratios[t.give]} ${RESOURCE_INFO[t.give].label} for 1 ${RESOURCE_INFO[t.get].label}` : 'Choose resources'}</button>`;
+  } else if (t.tab === 'dev') {
+    ({ body, foot } = renderDevSwapTab(s, pid));
   } else {
     const others = s.players.filter((o) => o.id !== pid);
     // Wanting nothing back makes the offer a gift, which is allowed.
@@ -1168,6 +1303,61 @@ function renderDuelPicker() {
   return modalFrame('Duel', body, { foot: '<button class="btn" data-action="trade">Back to trade</button>' });
 }
 
+// Swapping development cards: one fixed path. Propose to one player, they
+// accept, you confirm. One random card from each hand changes sides.
+function renderDevSwapTab(s, pid) {
+  const p = s.players[pid];
+  const sw = s.devSwap && s.devSwap.from === pid ? s.devSwap : null;
+  const mine = p.dev.length;
+  const steps = ['Propose', 'They accept', 'You confirm'];
+  const stage = !sw ? 0 : sw.status === 'pending' ? 1 : sw.status === 'accept' ? 2 : 0;
+  const path = `<ol class="swap-path">${steps.map((x, i) => `<li class="${i < stage ? 'done' : i === stage ? 'now' : ''}"><b>${i + 1}</b>${x}</li>`).join('')}</ol>`;
+  const rows = s.players.filter((o) => o.id !== pid).map((o) => {
+    const theirs = o.dev.length;
+    let ctl;
+    if (sw && sw.to === o.id) {
+      if (sw.status === 'pending' && !app.net && !o.ai) {
+        ctl = `<span class="muted small">${esc(o.name)}, accept?</span><button class="btn small" data-action="swap-resp" data-pid="${o.id}" data-v="0">No</button><button class="btn small primary" data-action="swap-resp" data-pid="${o.id}" data-v="1">Yes</button>`;
+      } else if (sw.status === 'pending') ctl = '<span class="resp wait"><i class="status-dot pulse"></i>Deciding…</span>';
+      else if (sw.status === 'accept') ctl = '<span class="resp ok">Accepts</span>';
+      else ctl = '<span class="resp no">Declines</span>';
+    } else {
+      const why = !mine ? 'You have no development cards' : !theirs ? 'No development cards' : sw && sw.status !== 'decline' ? 'One swap at a time' : '';
+      ctl = `<button class="btn small" data-action="swap-propose" data-pid="${o.id}" ${why ? `disabled title="${why}"` : ''}>Propose swap</button>`;
+    }
+    return `<div class="resp-row" style="--pc:${o.colorHex}"><span class="pcard-color"></span><span class="choice-name">${esc(o.name)}</span>
+      <span class="muted small">${theirs} development card${theirs === 1 ? '' : 's'}</span><span class="resp-ctl">${ctl}</span></div>`;
+  }).join('');
+  const body = `<div class="swap-intro">
+      <p>Swap <b>one random development card</b> with another player. Neither of you picks which card: one is drawn at random from each hand.</p>
+      <ul class="muted small"><li>Both players need at least one development card.</li><li>They must accept, then you confirm.</li><li>A card you receive can’t be played this turn.</li></ul>
+    </div>
+    ${path}
+    <div class="field-label">Your development cards <span class="muted">${mine}</span></div>
+    <div class="responses">${rows}</div>`;
+  const foot = `${duelButton()}<button class="btn" data-action="close-modal">Done</button>
+    ${sw && sw.status !== 'decline' ? '<button class="btn" data-action="swap-cancel">Cancel swap</button>' : ''}
+    <button class="btn primary" data-action="swap-confirm" ${sw && sw.status === 'accept' ? '' : 'disabled'}>Confirm swap</button>`;
+  return { body, foot };
+}
+
+function renderDevSwapPrompt() {
+  const s = S();
+  const sw = s.devSwap;
+  const me = s.players[app.net.seat];
+  const from = s.players[sw.from];
+  const body = `<div class="offer-box" style="--pc:${from.colorHex}">
+      <div><div class="field-label">${esc(from.name)} gives you</div><div class="offer-chips"><span class="swap-card">1 random card</span><span class="muted small">of ${from.dev.length}</span></div></div>
+      <div class="bank-arrow">${icon('trade', { size: 22 })}</div>
+      <div><div class="field-label">You give ${esc(from.name)}</div><div class="offer-chips"><span class="swap-card">1 random card</span><span class="muted small">of your ${me.dev.length}</span></div></div>
+    </div>
+    <p class="muted small">Neither of you chooses: one development card is drawn at random from each hand. If you accept, ${esc(from.name)} confirms the swap. A card you receive counts as new.</p>`;
+  return modalFrame(`Development card swap from ${esc(from.name)}`, body, {
+    foot: `<button class="btn" data-action="swap-reply" data-v="0">Decline</button>
+      <button class="btn primary" data-action="swap-reply" data-v="1" ${me.dev.length ? '' : 'disabled'}>Accept</button>`,
+  });
+}
+
 function renderOfferPrompt() {
   const s = S();
   const o = s.offer;
@@ -1206,6 +1396,15 @@ function renderRules() {
     <section><h4>Large island</h4><p>For five or six players: 30 tiles, 11 harbors, 24 of each resource and 34 development cards. After each turn there is a <b>special building phase</b>: every other player, in order, may build or buy a development card (no trading or playing cards) before the next player rolls.</p></section>
     <section><h4>Lakes</h4><p>Inland lakes take the place of the deserts. Lakes produce nothing, and the bandit starts there. Every corner on a lake shore has a jetty: a settlement or city there trades any resource at 3:1.</p></section>
     <section><h4>Duels</h4><p>Once a turn, after rolling, you can challenge another player to a duel from the trade window: 15 seconds, one pistol each, one crate in the middle. Three body shots or one headshot wins, and the winner takes 1 random card from the loser. A draw changes nothing. Everyone else watches. Move with <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd>, jump with <kbd>Space</kbd>, click to shoot, and set mouse sensitivity with <kbd>[</kbd> <kbd>]</kbd> or in the menu.</p></section>
+    <section><h4>Development card swap</h4><p>From the <b>Swap cards</b> tab of the trade window, after rolling, you can offer another player a blind swap of development cards. It follows one path: <b>1.</b> you propose, <b>2.</b> they accept, <b>3.</b> you confirm. Both players must hold at least one development card. Neither of you chooses: one random card moves from each hand to the other. A card you receive cannot be played until your next turn.</p></section>
+    <section><h4>Island seas</h4><p>For 2–4 players, played to 14 points. A main island, several small islands and gold fields lie in open sea. Everyone starts on the main island.</p><ul>
+      <li><b>Ship</b> — Lumber + Wool (15 each). Placed on an edge beside the sea, connected to your own building or ship. A road and a ship can only join at your own settlement or city.</li>
+      <li><b>Moving ships</b> — Once a turn you may move one ship from the open end of a shipping route, if you did not build it this turn.</li>
+      <li><b>Pirate</b> — On a 7 or a Knight you move the bandit or the pirate. The pirate blocks building and moving ships beside it, and you steal from a player with a ship there.</li>
+      <li><b>Gold fields</b> — Pay one resource of your choice per settlement, two per city.</li>
+      <li><b>New islands</b> — Your first settlement on each small island is worth 2 extra points.</li>
+      <li><b>Longest Trade Route</b> — Replaces Longest Road. Roads and ships both count.</li>
+      <li>In setup, a coastal settlement can take a ship instead of a road. Road Building can place ships.</li></ul></section>
     <section><h4>Shortcuts</h4><p><kbd>E</kbd> end turn · <kbd>Esc</kbd> cancel</p></section>
   </div>`;
   return modalFrame('How to play', body, { wide: true });
@@ -1284,6 +1483,11 @@ const handArg = (h) => Object.fromEntries(RESOURCES.map((r) => [r, Math.max(0, M
 const ACTIONS = {
   placeSetupSettlement: (s, p, v) => G.placeSetupSettlement(s, p, vtx(s, v)),
   placeSetupRoad: (s, p, e) => G.placeSetupRoad(s, p, edg(s, e)),
+  placeSetupShip: (s, p, e) => G.placeSetupShip(s, p, edg(s, e)),
+  buildShip: (s, p, e) => G.buildShip(s, p, edg(s, e)),
+  moveShip: (s, p, a, b) => G.moveShip(s, p, edg(s, a), edg(s, b)),
+  movePirate: (s, p, h) => G.movePirate(s, p, intArg(h, s.board.seas ? s.board.seas.length : 0)),
+  chooseGold: (s, p, h) => G.chooseGold(s, p, handArg(h)),
   rollDice: (s, p, dice, trusted) => G.rollDice(s, p, trusted ? dice : null),
   discard: (s, p, h) => G.discard(s, p, handArg(h)),
   moveRobber: (s, p, h) => G.moveRobber(s, p, hexArg(s, h)),
@@ -1302,6 +1506,10 @@ const ACTIONS = {
   respondTrade: (s, p, yes) => G.respondTrade(s, p, !!yes),
   acceptTrade: (s, p, t) => G.acceptTrade(s, p, seatArg(s, t)),
   cancelTrade: (s, p) => G.cancelTrade(s, p),
+  proposeDevSwap: (s, p, t) => G.proposeDevSwap(s, p, seatArg(s, t)),
+  respondDevSwap: (s, p, yes) => G.respondDevSwap(s, p, !!yes),
+  confirmDevSwap: (s, p) => G.confirmDevSwap(s, p),
+  cancelDevSwap: (s, p) => G.cancelDevSwap(s, p),
   startDuel: (s, p, t) => G.startDuel(s, p, seatArg(s, t), { bot: duelNeedsBot(s, seatArg(s, t)) }),
   endTurn: (s, p) => G.endTurn(s, p),
 };
@@ -1313,6 +1521,9 @@ function applyAction(name, pid, args, trusted) {
   const s = S();
   if (name === 'rollDice') fn(s, pid, args[0], trusted);
   else fn(s, pid, ...args);
+  if (name === 'proposeDevSwap' && s.players[s.devSwap.to].ai) {
+    G.respondDevSwap(s, s.devSwap.to, AI.evaluateDevSwap(s, s.devSwap.to, pid));
+  }
   if (name === 'proposeTrade') {
     // Computers answer offers straight away.
     for (const o of s.players) {
@@ -1343,13 +1554,15 @@ function update() {
   if (app.screen !== 'game') { renderSetup(); return; }
   const s = S();
   // Clear a build mode that no longer makes sense.
-  if (app.mode && (controller() === null || !['main', 'specialBuild'].includes(s.step))) app.mode = null;
+  if (app.mode && (controller() === null || !['main', 'specialBuild'].includes(s.step))) { app.mode = null; app.moveFrom = null; }
   if (app.modal && ['trade', 'dev', 'duel'].includes(app.modal.type) && (controller() === null || !['main', 'preroll'].includes(s.step) || s.duel)) {
     app.modal = null;
     app.trade = null;
   }
   if (app.modal && app.modal.type === 'steal' && s.step !== 'steal') app.modal = null;
   if (app.modal && app.modal.type === 'discard' && (s.step !== 'discard' || !s.discards[app.modal.pid])) app.modal = null;
+  if (app.modal && app.modal.type === 'gold' && (s.step !== 'gold' || !s.goldPicks[app.modal.pid])) app.modal = null;
+  if (app.mode === 'move-ship' && !G.movableShips(s, s.current).length && app.moveFrom == null) app.mode = null;
   if (!isClient()) syncTimer(s);
   syncDuel();
   notify();
@@ -1383,6 +1596,13 @@ function notify() {
     const card = RESOURCE_INFO[r.resource] ? `1 <b>${RESOURCE_INFO[r.resource].label}</b>` : null;
     if (r.winner !== null && v === r.winner) toast(card ? `You won the duel and took ${card} from ${esc(s.players[r.loser].name)}.` : 'You won the duel.');
     else if (r.winner !== null && v === r.loser) toast(card ? `${esc(s.players[r.winner].name)} won the duel and took ${card} from you.` : `${esc(s.players[r.winner].name)} won the duel.`, 'warn');
+  }
+  if (s.lastDevSwap && s.lastDevSwap.seq > (app.lastSeenSwap || 0)) {
+    app.lastSeenSwap = s.lastDevSwap.seq;
+    const w = s.lastDevSwap;
+    const label = (t) => (DEV_INFO[t] ? `<b>${DEV_INFO[t].label}</b>` : 'a card');
+    if (v === w.from) toast(`Swap done: you received ${label(w.fromGot)} and gave ${label(w.toGot)}.`);
+    else if (v === w.to) toast(`Swap done: you received ${label(w.toGot)} and gave ${label(w.fromGot)}.`);
   }
   // Newly bought development card.
   const me = v !== null && v !== undefined ? s.players[v] : null;
@@ -1482,6 +1702,7 @@ function freshPieces(s) {
   const now = performance.now();
   const keys = [
     ...Object.keys(s.roads).map((e) => `r${e}`),
+    ...Object.keys(s.ships || {}).map((e) => `s${e}`),
     ...Object.entries(s.buildings).map(([v, b]) => `b${v}${b.type}`),
   ];
   if (!app.pieces) {
@@ -1493,7 +1714,7 @@ function freshPieces(s) {
   for (const k of keys) {
     if (!app.pieces.has(k)) {
       app.pieces.set(k, now);
-      sounds.add(k[0] === 'r' ? 'road' : k.endsWith('city') ? 'city' : 'settlement');
+      sounds.add(k[0] === 'r' || k[0] === 's' ? 'road' : k.endsWith('city') ? 'city' : 'settlement');
     }
     const age = now - app.pieces.get(k);
     if (age < FRESH_MS) fresh.set(k, age);
@@ -1678,6 +1899,12 @@ function handleGameClick(t, ev) {
     const v = t.closest('[data-vertex]');
     const e = t.closest('[data-edge]');
     const h = t.closest('[data-hex]');
+    const sea = t.closest('[data-sea]');
+    if (sea) {
+      dispatch('movePirate', ctrl, Number(sea.dataset.sea));
+      afterAction();
+      return;
+    }
     if (v) {
       const id = Number(v.dataset.vertex);
       if (s.phase === 'setup') dispatch('placeSetupSettlement', ctrl, id);
@@ -1686,9 +1913,15 @@ function handleGameClick(t, ev) {
       afterAction();
     } else if (e) {
       const id = Number(e.dataset.edge);
-      if (s.phase === 'setup') dispatch('placeSetupRoad', ctrl, id);
-      else if (s.step === 'roadBuilding') dispatch('buildRoad', ctrl, id);
+      if (s.phase === 'setup') {
+        dispatch(pieceKind(s, ctrl, { fromVertex: s.setup.lastVertex }) === 'ship' ? 'placeSetupShip' : 'placeSetupRoad', ctrl, id);
+      } else if (s.step === 'roadBuilding') dispatch(pieceKind(s, ctrl) === 'ship' ? 'buildShip' : 'buildRoad', ctrl, id);
       else if (app.mode === 'road') { if (dispatch('buildRoad', ctrl, id)) app.mode = null; }
+      else if (app.mode === 'ship') { if (dispatch('buildShip', ctrl, id)) app.mode = null; }
+      else if (app.mode === 'move-ship') {
+        if (app.moveFrom === null || app.moveFrom === undefined) { app.moveFrom = id; renderGame(); return; }
+        if (dispatch('moveShip', ctrl, app.moveFrom, id)) { app.mode = null; app.moveFrom = null; }
+      }
       afterAction();
     } else if (h) {
       dispatch('moveRobber', ctrl, Number(h.dataset.hex));
@@ -1705,6 +1938,8 @@ function handleGameClick(t, ev) {
     case 'close-modal':
       if (m && m.type === 'gameover') app.resultsDismissed = true;
       if (m && m.type === 'offer') { replyToOffer(false); break; }
+      if (m && m.type === 'devswap') { replyToDevSwap(false); break; }
+      if (m && m.type === 'trade' && s.devSwap && s.devSwap.from === ctrl) dispatch('cancelDevSwap', ctrl);
       if (m && m.type === 'trade' && s.offer && s.offer.from === ctrl) dispatch('cancelTrade', ctrl);
       closeModal();
       break;
@@ -1786,11 +2021,30 @@ function handleGameClick(t, ev) {
       break;
     case 'mode':
       app.mode = app.mode === t.dataset.mode ? null : t.dataset.mode;
+      app.moveFrom = null;
       renderGame();
       break;
     case 'cancel-mode':
       app.mode = null;
+      app.moveFrom = null;
       renderGame();
+      break;
+    case 'piece':
+      app.piece = t.dataset.v;
+      renderGame();
+      break;
+    case 'gold-inc':
+    case 'gold-dec': {
+      const r = t.dataset.r;
+      const need = G.goldOwed(s, m.pid);
+      if (a === 'gold-inc' && G.handTotal(m.pick) < need && m.pick[r] < s.bank[r]) m.pick[r]++;
+      if (a === 'gold-dec' && m.pick[r] > 0) m.pick[r]--;
+      renderModalInPlace();
+      break;
+    }
+    case 'confirm-gold':
+      if (dispatch('chooseGold', m.pid, m.pick)) app.modal = null;
+      afterAction();
       break;
     case 'skip-roads':
       dispatch('skipFreeRoads', ctrl);
@@ -1896,6 +2150,25 @@ function handleGameClick(t, ev) {
       update();
       break;
     }
+    case 'swap-propose':
+      dispatch('proposeDevSwap', ctrl, Number(t.dataset.pid));
+      update();
+      break;
+    case 'swap-resp':
+      dispatch('respondDevSwap', Number(t.dataset.pid), t.dataset.v === '1');
+      update();
+      break;
+    case 'swap-reply':
+      replyToDevSwap(t.dataset.v === '1');
+      break;
+    case 'swap-confirm':
+      dispatch('confirmDevSwap', ctrl);
+      update();
+      break;
+    case 'swap-cancel':
+      dispatch('cancelDevSwap', ctrl);
+      update();
+      break;
     case 'resp':
       dispatch('respondTrade', Number(t.dataset.pid), t.dataset.v === '1');
       update();
@@ -1910,6 +2183,15 @@ function handleGameClick(t, ev) {
     default:
       break;
   }
+}
+
+function replyToDevSwap(yes) {
+  const s = S();
+  if (!s.devSwap) return;
+  app.devSwapDismissed = s.devSwap.id;
+  dispatch('respondDevSwap', app.net ? app.net.seat : viewerId(), yes);
+  app.modal = null;
+  update();
 }
 
 function replyToOffer(yes) {
@@ -2112,7 +2394,7 @@ function lobbyView(you) {
     players: c.players.map((p) => ({
       name: p.name, color: p.color, ai: !!p.ai, host: !!p.host, connected: p.remote ? !!p.connected : true,
     })),
-    shape: c.shape, layout: c.layout, seed: c.seed, size: c.size || 'standard', lakes: !!c.lakes, target: c.target, turnTime: c.turnTime || 0, you,
+    shape: c.shape, layout: c.layout, seed: c.seed, size: c.size || 'standard', lakes: !!c.lakes, seas: !!c.seas, target: c.target, turnTime: c.turnTime || 0, you,
   };
 }
 
@@ -2368,6 +2650,7 @@ function clientMessage(msg) {
         app.lastDevCount = null;
         app.lastSeenSteal = state.lastSteal ? state.lastSteal.seq : 0;
         app.lastSeenDuel = state.lastDuel ? state.lastDuel.seq : 0;
+        app.lastSeenSwap = state.lastDevSwap ? state.lastDevSwap.seq : 0;
         app.lastRollId = state.rollId || 0;
         app.resultsDismissed = false;
         app.pieces = null;
@@ -2461,7 +2744,7 @@ function leaveRoom() {
 // Events
 
 root.addEventListener('click', (ev) => {
-  const t = ev.target.closest('[data-action], [data-vertex], [data-edge], [data-hex]');
+  const t = ev.target.closest('[data-action], [data-vertex], [data-edge], [data-hex], [data-sea]');
   if (!t || t.disabled) return;
   if (app.screen === 'setup') {
     if (t.dataset.action === 'close-modal') { app.modal = null; renderModalOnly(); return; }

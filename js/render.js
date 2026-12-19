@@ -14,6 +14,7 @@ const TERRAIN_FILL = {
   mountains: ['#8f939c', '#6b6f79'],
   desert: ['#e3cf9f', '#cdb47e'],
   lake: ['#6db4bf', '#3e8695'],
+  gold: ['#f0cf5a', '#b98a1f'],
 };
 
 const pts = (arr) => arr.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
@@ -107,6 +108,16 @@ function terrainArt(hex) {
     case 'mountains':
       for (const [x, y] of pickSpots(rand, 4)) out.push(peak(x, y, 0.85 + rand() * 0.35));
       break;
+    case 'gold': {
+      // Rocky outcrops with nuggets and a glint: pays any resource.
+      for (const [x, y] of pickSpots(rand, 3)) out.push(peak(x, y, 0.7 + rand() * 0.2));
+      for (const [x, y] of pickSpots(rand, 5)) {
+        out.push(`<g transform="translate(${x} ${y + 10})"><path d="M-7 3l3-7 6-1 5 5-2 5-8 1z" fill="#ffe27a" stroke="#9a6d12" stroke-width="1.6" stroke-linejoin="round"/>
+          <path d="M-3-2l3-1" stroke="#fff8d0" stroke-width="1.6" stroke-linecap="round"/></g>`);
+      }
+      out.push(`<path d="M44-52v12M38-46h12M-52 40v8M-56 44h8" stroke="#fff7cf" stroke-width="2.4" stroke-linecap="round"/>`);
+      break;
+    }
     case 'desert':
       out.push(`<g fill="none" stroke="#c2a46d" stroke-width="3" stroke-linecap="round">
         <path d="M-60 26c18-12 34-12 52 0"/><path d="M-10 52c16-10 30-10 46 0"/><path d="M8-46c18-10 32-10 48 0"/>
@@ -220,6 +231,29 @@ function cityPath(color) {
     <path d="M1.2-6.2 5-10.6" stroke="#fff" stroke-opacity=".35" stroke-width="1.3" stroke-linecap="round"/>`;
 }
 
+// A ship sails along an edge: a small hull with a sail, in the owner's colour.
+function shipPiece(x, y, angle, color, cls, style) {
+  return `<g transform="translate(${x} ${y}) rotate(${angle})"><g class="ship${cls}"${style} filter="url(#shadow)">
+    <path d="M-24 2h48l-9 13h-30z" fill="${color}" stroke="${INK}" stroke-width="3" stroke-linejoin="round"/>
+    <path d="M-22 4h44" stroke="${shade(color, 0.35)}" stroke-width="2.2" stroke-opacity=".8"/>
+    <path d="M1-26v28" stroke="${INK}" stroke-width="3" stroke-linecap="round"/>
+    <path d="M3-24c11 6 13 15 10 22H3z" fill="#f6f0e2" stroke="${INK}" stroke-width="2.4" stroke-linejoin="round"/>
+    <path d="M-1-20c-8 5-10 12-8 18h8z" fill="#ebe2cf" stroke="${INK}" stroke-width="2.2" stroke-linejoin="round"/>
+  </g></g>`;
+}
+
+function pirate(x, y) {
+  return `<g class="pirate" transform="translate(${x} ${y})" filter="url(#shadow)">
+    <path d="M-34 4h68l-12 18h-44z" fill="#1d2023" stroke="#0b0c0d" stroke-width="3" stroke-linejoin="round"/>
+    <path d="M-30 9h60" stroke="#3b4046" stroke-width="2"/>
+    <path d="M-2-40v44M14-30v34" stroke="#0b0c0d" stroke-width="3.4" stroke-linecap="round"/>
+    <path d="M0-38c16 8 18 22 14 36H0z" fill="#2c3035" stroke="#0b0c0d" stroke-width="2.4" stroke-linejoin="round"/>
+    <path d="M-4-34c-14 8-16 20-12 32h12z" fill="#262a2e" stroke="#0b0c0d" stroke-width="2.4" stroke-linejoin="round"/>
+    <path d="M-2-40h14l-4 4 4 4H-2z" fill="#c8402f"/>
+    <circle cx="-8" cy="-16" r="4" fill="#e9e3d6"/><path d="M-11-11h6" stroke="#e9e3d6" stroke-width="2"/>
+  </g>`;
+}
+
 function bandit(x, y) {
   return `<g class="bandit" transform="translate(${x} ${y})" filter="url(#shadow)">
     <path d="M0-30a10 10 0 0 1 10 10c0 3.8-2 7-4.8 8.8C12.4-8.4 17-1 17 8.5V16h-34V8.5C-17-1-12.4-8.4-5.2-11.2-8-13-10-16.2-10-20A10 10 0 0 1 0-30z" fill="#26282c" stroke="#0e0f11" stroke-width="2"/>
@@ -235,9 +269,10 @@ function bandit(x, y) {
  */
 export function renderBoard(board, state = null, opts = {}) {
   const { targets = {}, targetColor = '#ffffff', production = null, fresh = null } = opts;
-  const xs = board.hexes.map((h) => h.x * S);
-  const ys = board.hexes.map((h) => h.y * S);
-  const pad = S * 1.75;
+  const all = board.sea ? [...board.hexes, ...board.seas] : board.hexes;
+  const xs = all.map((h) => h.x * S);
+  const ys = all.map((h) => h.y * S);
+  const pad = S * (board.sea ? 1.05 : 1.75);
   const minX = Math.min(...xs) - pad, maxX = Math.max(...xs) + pad;
   const minY = Math.min(...ys) - pad, maxY = Math.max(...ys) + pad;
   const parts = [];
@@ -261,6 +296,11 @@ export function renderBoard(board, state = null, opts = {}) {
     }
   }
   parts.push(`<g class="waves" fill="none" stroke="#ffffff" stroke-opacity=".12" stroke-width="2.2" stroke-linecap="round">${waves.join('')}</g>`);
+  if (board.sea) {
+    // Faint hex lines on the water: ships sail along them.
+    parts.push(`<g class="sea-grid" fill="#ffffff" fill-opacity=".035" stroke="#d8f0f4" stroke-opacity=".16" stroke-width="2">${board.seas.map((h) =>
+      `<polygon transform="translate(${h.x * S} ${h.y * S})" points="${hexPoints(0.97)}"/>`).join('')}</g>`);
+  }
 
   for (const h of board.harbors) parts.push(harborMarkup(board, h));
 
@@ -311,6 +351,20 @@ export function renderBoard(board, state = null, opts = {}) {
         <line ${ln} stroke="${color}" stroke-width="10.5"/>
         <line ${ln} stroke="${shade(color, 0.35)}" stroke-width="3" transform="translate(-1.2 -2)" stroke-opacity=".8"/></g>`);
     }
+    for (const [eid, pid] of Object.entries(state.ships || {})) {
+      const e = board.edges[eid];
+      const a = board.vertices[e.v[0]], b = board.vertices[e.v[1]];
+      // Sit the ship a little out on the water, not on the beach.
+      const sea = board.seas[e.seas[0]];
+      let mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      if (e.hexes.length) { mx += (sea.x - mx) * 0.18; my += (sea.y - my) * 0.18; }
+      let ang = Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI;
+      if (ang > 90) ang -= 180;
+      if (ang < -90) ang += 180;
+      const sa = anim(`s${eid}`) || NO_ANIM;
+      const glow = opts.shipMarks && opts.shipMarks.has(Number(eid)) ? `<ellipse cx="${mx * S}" cy="${my * S + 8}" rx="34" ry="12" class="ship-mark"/>` : '';
+      parts.push(glow + shipPiece(mx * S, my * S, ang, state.players[pid].colorHex, sa.cls, sa.style));
+    }
     for (const [vid, b] of Object.entries(state.buildings)) {
       const v = board.vertices[vid];
       const color = state.players[b.player].colorHex;
@@ -323,6 +377,16 @@ export function renderBoard(board, state = null, opts = {}) {
 
   const rh = board.hexes[robber];
   parts.push(bandit(rh.x * S + (rh.number ? -46 : 0), rh.y * S + (rh.number ? 6 : 0)));
+  if (board.sea) {
+    const ph = board.seas[state && state.pirate !== null && state.pirate !== undefined ? state.pirate : board.pirateStart];
+    parts.push(pirate(ph.x * S, ph.y * S));
+  }
+  if (targets.seas && targets.seas.size) {
+    for (const id of targets.seas) {
+      const h = board.seas[id];
+      parts.push(`<polygon class="target hex-target sea-target" data-sea="${id}" transform="translate(${h.x * S} ${h.y * S})" points="${hexPoints(0.9)}"/>`);
+    }
+  }
 
   // Interactive targets
   if (targets.hexes && targets.hexes.size) {

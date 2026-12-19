@@ -18,6 +18,7 @@ export const TERRAIN_INFO = {
   mountains: { label: 'Mountains', resource: 'ore' },
   desert: { label: 'Desert', resource: null },
   lake: { label: 'Lake', resource: null },
+  gold: { label: 'Gold field', resource: null },
 };
 
 export const TERRAIN_COUNTS = {
@@ -41,9 +42,10 @@ export const COSTS = {
   settlement: { lumber: 1, brick: 1, wool: 1, grain: 1 },
   city: { grain: 2, ore: 3 },
   dev: { wool: 1, grain: 1, ore: 1 },
+  ship: { lumber: 1, wool: 1 },
 };
 
-export const PIECES = { road: 15, settlement: 5, city: 4 };
+export const PIECES = { road: 15, settlement: 5, city: 4, ship: 15 };
 
 export const BANK_SIZE = 19;
 
@@ -116,3 +118,20 @@ export const BOARD_SIZES = {
 };
 
 export const boardSpec = (size) => BOARD_SIZES[size] || BOARD_SIZES.standard;
+
+// Island seas: a main island and a ring of small islands across open water,
+// reached by ship. Gold fields pay any resource you choose. The first
+// settlement each player builds on each small island earns 2 bonus points,
+// and the game is played to 14 points.
+export const SEA_SPEC = {
+  label: 'Islands',
+  maxPlayers: 4,
+  target: 14,
+  islandBonus: 2,
+  mainIsland: { forest: 3, hills: 3, pasture: 3, fields: 3, mountains: 3, desert: 1 },
+  smallIslands: [3, 3, 2, 2],
+  smallTerrain: { forest: 2, hills: 1, pasture: 2, fields: 2, mountains: 1, gold: 2 },
+  terrain: { forest: 5, hills: 4, pasture: 5, fields: 5, mountains: 4, gold: 2, desert: 1 },
+  numbers: [2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6, 8, 8, 8, 9, 9, 9, 10, 10, 10, 11, 11, 12],
+  harbors: ['any', 'any', 'any', 'lumber', 'brick', 'wool', 'grain', 'ore'],
+};

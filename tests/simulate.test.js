@@ -55,3 +55,24 @@ test('five and six computer players finish games on the large island, with lakes
   }
   assert.ok(finished >= 15, `only ${finished}/16 games finished`);
 });
+
+test('computer players finish island seas games, sailing to new islands', () => {
+  let finished = 0;
+  let islandsSettled = 0;
+  let ships = 0;
+  for (let i = 0; i < 24; i++) {
+    const n = 2 + (i % 3);
+    const players = Array.from({ length: n }, (_, k) => ({ name: `P${k}`, color: 'x', ai: true }));
+    const state = playOut({ players, seas: true, seed: `SEA${i}` }, 40000);
+    ships += Object.keys(state.ships).length;
+    islandsSettled += state.players.reduce((s, p) => s + p.islands.length, 0);
+    for (const p of state.players) assert.ok(p.pieces.ship >= 0 && p.pieces.road >= 0);
+    if (state.phase === 'over') {
+      finished++;
+      assert.ok(victoryPoints(state, state.winner) >= 14);
+    }
+  }
+  assert.ok(finished >= 22, `only ${finished}/24 games finished`);
+  assert.ok(ships > 24, `computers built only ${ships} ships`);
+  assert.ok(islandsSettled > 12, `computers settled only ${islandsSettled} islands`);
+});

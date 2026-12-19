@@ -19,6 +19,8 @@ A browser board game of island settlement, trading and building for 2–4 player
 - **Turn timer (optional):** 60 seconds, 90 seconds or 2 minutes a turn. When time runs out, the game finishes the turn for that player: it places setup pieces, rolls, discards, moves the bandit, then ends the turn. Players get at least 20 seconds to discard after a 7.
 - **Board feel:** three-quarter-view settlements and cities in each player's colour, roads that draw out from your network, buildings that drop into place, soft wooden placement sounds, and a harbor bell with a rising horn call when your turn begins. All sounds are generated in the browser. The speaker button in the top bar mutes them.
 - **Duels:** once a turn, after rolling, the **Duel** button in the trade window starts a 15-second first-person pistol fight with another player, played as board-game pawns in a small yard with a crate in the middle. The pistol is slow: three body shots or one headshot wins, and the winner takes one random resource card from the loser. A draw changes nothing. Everyone else in an online game watches live. Against a computer, or a player who is offline, you face a bot. Mouse sensitivity defaults to 0.40 (the scale most shooters use) and can be changed with <kbd>[</kbd> <kbd>]</kbd> during a duel or in the menu. The duel is drawn with a small WebGL renderer (`js/duel.js`), with no libraries.
+- **Development card swap:** from the trade window, two players can swap development cards blind. The swap follows a fixed path: the active player proposes, the other player accepts, then the proposer confirms. Both players must hold at least one development card, and one random card moves each way; nobody chooses which. A card received this way cannot be played until your next turn.
+- **Island seas (2–4 players):** a sea-exploration mode built on the published rules of the classic sea expansion's "new shores" scenario. A main island where everyone starts, small islands, gold fields that pay a resource of your choice, ships (Lumber + Wool, 15 each) that sail along coasts and can be moved from the open end of a route once a turn, a pirate that blocks ships and steals from them, Longest Trade Route counting roads and ships together, 2 bonus points for each new island you settle, and a 14-point target.
 - **Autosave:** the game is saved in the browser after every move, so you can close the tab and resume.
 - Runs from static files. No build step, server or dependencies.
 
@@ -68,7 +70,7 @@ To try online play without internet access, run a local PeerJS server (`npx peer
 | `index.html` | Page shell |
 | `css/styles.css` | All styling, including responsive layouts |
 | `js/constants.js` | Resources, costs, deck and piece counts |
-| `js/board.js` | Hex geometry, island shapes, tile/number/harbor placement |
+| `js/board.js` | Hex geometry, island shapes, sea maps, tile/number/harbor placement |
 | `js/game.js` | Rules engine: one JSON-serializable state object and validated actions |
 | `js/ai.js` | Computer players |
 | `js/render.js` | SVG board renderer |
